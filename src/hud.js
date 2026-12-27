@@ -80,8 +80,9 @@ export class Hud {
       : `${'●'.repeat(drone.bombs)}${'○'.repeat(drone.cfg.bombs - drone.bombs)} ${WEAPONS[drone.cfg.weapon].name}`;
     e.ammo.className = !drone.kamikaze && drone.bombs === 0 ? 'warn' : '';
     e.thr.textContent = `${Math.round(drone.throttle * 100)} %`;
-    e.mode.textContent = wing ? 'AILE' : drone.mode === 'stab' ? 'STAB' : 'ACRO';
-    e.mode.className = drone.mode === 'acro' ? 'acro' : '';
+    const stall = wing && drone.state === 'flying' && drone.stalled > 0.3;
+    e.mode.textContent = stall ? 'DÉCROCHAGE' : wing ? (drone.mode === 'acro' ? 'AILE MANUEL' : 'AILE ASSISTÉ') : drone.mode === 'stab' ? 'STAB' : 'ACRO';
+    e.mode.className = stall ? 'stall' : drone.mode === 'acro' ? 'acro' : '';
     e.pos.textContent = `${drone.pos.x.toFixed(0)} / ${(-drone.pos.z).toFixed(0)}`;
     // liaison : qualité en % + barres, couleur selon le niveau
     const q = link.lost ? 0 : link.quality;

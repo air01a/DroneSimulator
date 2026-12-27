@@ -15,6 +15,7 @@ import { makeGroundMaterial } from './groundMaterial.js';
 import { loadFoliageTextures } from './trees.js';
 import { Grass } from './grass.js';
 import { loadModels } from './models.js';
+import { difficulty, setDifficulty } from './difficulty.js';
 import { Targets } from './targets.js';
 import { Damage } from './damage.js';
 import { Link } from './link.js';
@@ -310,6 +311,7 @@ async function init() {
   const camPos = new THREE.Vector3().copy(drone.pos).add(new THREE.Vector3(0, 2, 5));
   const tmp = new THREE.Vector3();
 
+  const acroUp = new THREE.Vector3(), camUpVec = new THREE.Vector3(0, 1, 0);
   function updateCamera(dt, inp) {
     // outil de développement : game.debugCam = { pos: Vector3, at: Vector3 } fige la caméra
     const dbg = window.game?.debugCam;
@@ -324,7 +326,22 @@ async function init() {
         shake = Math.max(0, shake - dt * 1.2);
       }
       camera.lookAt(wreck);
+    } else if (view === 'chase' && drone.cfg.kind === 'wing' && drone.mode === 'acro' && drone.state === 'flying') {
+      // aile en vol manuel : caméra derrière la trajectoire, qui suit aussi le roulis (loopings, tonneaux)
+      const v = drone.vel.length();
+      const dir = v > 3 ? tmp.copy(drone.vel).divideScalar(v) : tmp.set(0, 0, -1).applyQuaternion(drone.q);
+      const up = acroUp.set(0, 1, 0).applyQuaternion(drone.q);
+      const dist = drone.cfg.cam + v * 0.05;
+      const want = dir.clone().multiplyScalar(-dist).addScaledVector(up, dist * 0.22).add(drone.pos);
+      camPos.lerp(want, 1 - Math.exp(-6 * dt));
+      camPos.y = Math.max(camPos.y, getHeight(camPos.x, camPos.z) + 0.5);
+      camUpVec.lerp(up, 1 - Math.exp(-5 * dt)).normalize();
+      camera.up.copy(camUpVec);
+      camera.position.copy(camPos);
+      camera.lookAt(dir.multiplyScalar(4).add(drone.pos));
+      camera.up.set(0, 1, 0); // les autres vues gardent la verticale
     } else if (view === 'chase') {
+      camUpVec.set(0, 1, 0);
       camElev = THREE.MathUtils.clamp(camElev + inp.mdy * 0.002, -0.25, 1.35);
       const dist = drone.cfg.cam + drone.vel.length() * 0.05;
       tmp.copy(drone.pos)
@@ -464,7 +481,12 @@ async function init() {
     for (const b of start.querySelectorAll('button[data-mission]')) b.classList.toggle('current', b.dataset.mission === (missions.active?.id ?? 'free'));
     start.classList.remove('hidden');
   }
+  const levelButtons = start.querySelectorAll('button[data-level]');
+  const showLevel = () => levelButtons.forEach((b) => b.classList.toggle('current', b.dataset.level === difficulty.key));
+  showLevel();
   start.addEventListener('click', (e) => {
+    const lv = e.target.closest('button[data-level]');
+    if (lv) { setDifficulty(lv.dataset.level); showLevel(); return; } // le menu reste ouvert
     const b = e.target.closest('button[data-mission]');
     if (b) {
       // nouvelle mission (ou vol libre) : objectifs remis en place, drone neuf sur la base

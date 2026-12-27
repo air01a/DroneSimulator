@@ -34,6 +34,10 @@ Manette supportée (mode 2).
 ## Déroulement
 
 Au lancement, le menu propose le vol libre ou une mission (Tab y revient en cours de partie).
+Il règle aussi la difficulté des tirs ennemis (fantassins et canons ZU-23-2), mémorisée d'une partie à l'autre :
+**Facile** (tir 3 × plus dispersé, soit environ 9 × moins de coups au but, réaction 2 × plus lente, portée 70 %),
+**Normal** (dispersion × 1,8, environ 3 × moins de coups au but, réaction × 1,4, portée 85 %, réglage par défaut) et
+**Difficile** (précision d'origine, très sévère).
 
 Le drone part posé au fond d'une fosse de décollage creusée à côté d'un boyau de communication, une quarantaine
 de mètres derrière la tranchée amie (carré bleu sur la carte) : parois en planches, parapet de sacs de sable côté
@@ -67,7 +71,15 @@ de la poussée, et un coup sur la batterie ou l'électronique l'abat d'un coup.
 3. *Bombardier lourd* : hexacoptère de 10 kg (type « Vampire »), lent, grande portée radio, trois grenades
    antichar RKG-3 (un impact sur le toit d'un char compte double) ; plus gros, il est plus facile à abattre.
 4. *Aile volante kamikaze* : lancée à la main depuis la fosse, ~160 km/h, très longue portée, pas de vol
-   stationnaire. Manche : inclinaison et pente (l'aile revient à plat quand on le lâche) ; Espace / Maj : gaz.
+   stationnaire. Espace / Maj : gaz. Deux modes (touche M) :
+   - *assisté* (AILE ASSISTÉ) : le manche donne l'inclinaison et la pente, l'aile revient à plat quand on le lâche ;
+   - *manuel* (AILE MANUEL) : le manche commande les vitesses de roulis (~260 °/s) et de tangage, rien ne remet
+     l'aile à plat ; loopings, tonneaux et vol sur le dos possibles. Vrai modèle aérodynamique (portance selon
+     l'incidence, décrochage, traînée induite) ; la caméra poursuite suit la trajectoire et le roulis.
+   Poussée limitée (≈ 0,6 fois le poids à l'arrêt, de moins en moins à mesure que la vitesse augmente) : en montée
+   l'aile perd vite sa vitesse. Sous ~47 km/h ou au-delà de l'incidence critique elle décroche : le nez tombe, une
+   aile s'enfonce, les commandes deviennent molles (« DÉCROCHAGE » clignote dans l'OSD) ; il faut piquer pour
+   reprendre de la vitesse.
    Charge de 3 kg, plus puissante que celle du FPV.
 
 Les largueurs ne sont pas des kamikazes : F lâche une grenade, qui tombe en suivant la vitesse du drone.
@@ -120,6 +132,7 @@ Poser le drone trop vite (> 4 m/s vertical, > 6 m/s horizontal) ou trop penché 
 - `src/drone.js` : les quatre types de drones (modèles, vol des multicoptères et de l'aile volante, largage)
 - `src/bombs.js` : grenades larguées (chute balistique, impact, point d'impact prévu)
 - `src/weapons.js` : munitions (rayons d'effet, dégâts aux véhicules et objectifs)
+- `src/difficulty.js` : niveaux de difficulté des tirs ennemis
 - `src/missions.js` : mode mission (radar P-18 et obusiers D-30 téléchargés, ZU-23-2 procédural ; tir antiaérien, repérage, bilan)
 - `src/targets.js` : cibles destructibles (véhicules, convois, soldats animés : repos, marche, course, mort) ; `game.debugCam = {pos, at}` dans la console fige la caméra (mise au point)
 - `src/damage.js` : traces d'impact sur les murs (les cratères sont dans `terrain.js`)

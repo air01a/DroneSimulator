@@ -8,6 +8,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getHeight, frontZ, trenchLines } from './terrain.js';
 import { camoNet } from './base.js';
 import { WEAPONS } from './weapons.js';
+import { difficulty } from './difficulty.js';
 
 const R = Math.random;
 const rr = (a, b) => a + (b - a) * R();
@@ -416,7 +417,7 @@ export class Missions {
     const pivot = new THREE.Vector3(o.x, o.y + 1.24, o.z);
     const dx = drone.pos.x - o.x, dz = drone.pos.z - o.z, dy = drone.pos.y - pivot.y;
     const dh = Math.hypot(dx, dz), d = Math.hypot(dh, dy);
-    let engage = drone.state === 'flying' && d < ZU.range;
+    let engage = drone.state === 'flying' && d < ZU.range * difficulty.range;
     if (engage) {
       o.losT -= dt;
       if (o.losT <= 0) { o.losT = 0.3; o.los = sees(pivot.x, pivot.y + 0.3, pivot.z, drone.pos, 30); }
@@ -427,7 +428,7 @@ export class Missions {
     const yawT = Math.atan2(-dx, -dz) - o.rot;
     const pitchT = Math.atan2(dy, dh);
     this.aim(o, dt, yawT, Math.max(ZU.minPitch, pitchT));
-    if (o.react < 0) o.react = rr(1.0, 2.6);
+    if (o.react < 0) o.react = rr(1.0, 2.6) * difficulty.react;
     if (o.react > 0) { o.react = Math.max(0, o.react - dt); return; }
     if (!o.found) this.spotted(o); // il se dévoile en ouvrant le feu
     if (o.reload > 0) { o.reload -= dt; if (o.reload <= 0) o.mag = ZU.mag; return; }
@@ -460,7 +461,7 @@ export class Missions {
     const muzzle = new THREE.Vector3(side, 0, -3.15).applyMatrix4(p.cradle.matrixWorld);
     const u = new THREE.Vector3().subVectors(drone.pos, muzzle).normalize();
     const vPerp = drone.vel.clone().addScaledVector(u, -drone.vel.dot(u)).length();
-    const sigma = Math.hypot(ZU.aim, (vPerp / d) * ZU.lead) * (1 + 0.02 * o.inBurst);
+    const sigma = Math.hypot(ZU.aim, (vPerp / d) * ZU.lead) * (1 + 0.02 * o.inBurst) * difficulty.spread;
     const size = (drone.cfg?.size ?? 0.2) * 1.1;
     const pHit = 1 - Math.exp(-((size / d) ** 2) / (2 * sigma * sigma));
     const to = drone.pos.clone();

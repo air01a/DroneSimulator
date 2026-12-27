@@ -90,6 +90,7 @@ body.fpv #fpv-overlay { display: block; }
 #status.hit .title { color: #ffb347; font-size: 34px; }
 .osd .lbl { width: 72px; }
 #h-mode.acro { color: #ffb347; }
+#h-mode.stall { color: #ff5a4a; font-weight: 700; animation: blink .5s steps(2) infinite; }
 
 #h-hp { letter-spacing: 2px; }
 #h-hp.warn { color: #ffc14d; }
@@ -106,6 +107,10 @@ body.fpv #fpv-overlay { display: block; }
 #menu button b { font-size: 16px; letter-spacing: .04em; }
 #menu button span { font-size: 12px; opacity: .75; }
 #menu button.current { border-color: #ffcf4a; }
+#difficulty { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 13px; }
+#difficulty span { flex: 1; opacity: .8; letter-spacing: .04em; }
+#menu #difficulty button { flex-direction: row; padding: 5px 12px; font-size: 13px; }
+#menu #difficulty button.current { background: rgba(110, 136, 84, .6); }
 #start .hint#resume-hint { font-size: 14px; }
 
 /* Ordre de mission et objectifs */

@@ -14,6 +14,7 @@ const rr = (a, b) => a + (b - a) * R();
 const enemyDepth = (x, z) => frontZ(x) - z; // > 0 : côté ennemi
 
 import { WEAPONS } from './weapons.js';
+import { difficulty } from './difficulty.js';
 // solidité : nombre d'impacts directs de drone (un impact sur le toit / le compartiment moteur compte double)
 export const ARMOR = { tank: 3, apc: 2, truck: 1 };
 
@@ -148,7 +149,7 @@ class Soldiers {
     const eye = getHeight(s.x, s.z) + 1.45;
     const dx = drone.pos.x - s.x, dz = drone.pos.z - s.z, dy = drone.pos.y - eye;
     const dh = Math.hypot(dx, dz), d = Math.hypot(dh, dy);
-    if (d > FIRE.range || dh < 7) { s.react = -1; return false; } // trop près : il se jette à couvert (behave)
+    if (d > FIRE.range * difficulty.range || dh < 7) { s.react = -1; return false; } // trop près : il se jette à couvert (behave)
     s.losT -= dt;
     if (s.losT <= 0) { s.losT = 0.25 + R() * 0.2; s.los = this.sees(s.x, eye, s.z, drone.pos); }
     if (!s.los) { s.react = -1; return false; }
@@ -159,7 +160,7 @@ class Soldiers {
     s.yaw += dyaw * Math.min(1, dt * 6);
     s.pitch = Math.atan2(dy, dh);
     s.speed = 0;
-    if (s.react < 0) s.react = rr(0.6, 2.2); // temps de réaction
+    if (s.react < 0) s.react = rr(0.6, 2.2) * difficulty.react; // temps de réaction
     if (s.react > 0) { s.react = Math.max(0, s.react - dt); this.setAnim(s, 'idle', 0.2); return true; } // 0 : prêt à tirer
     if (s.reload > 0) {
       s.reload -= dt;
@@ -186,7 +187,7 @@ class Soldiers {
     const u = new THREE.Vector3().subVectors(drone.pos, muzzle).normalize();
     const vPerp = drone.vel.clone().addScaledVector(u, -drone.vel.dot(u)).length();
     // dispersion : visée + retard sur une cible qui se déplace + recul en rafale
-    const sigma = Math.hypot(FIRE.aim, (vPerp / d) * FIRE.lead) * (1 + 0.15 * s.inBurst);
+    const sigma = Math.hypot(FIRE.aim, (vPerp / d) * FIRE.lead) * (1 + 0.15 * s.inBurst) * difficulty.spread;
     const pHit = 1 - Math.exp(-(((drone.cfg?.size ?? FIRE.size) / d) ** 2) / (2 * sigma * sigma));
     const hit = R() < pHit;
     const to = drone.pos.clone();

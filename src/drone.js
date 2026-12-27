@@ -32,7 +32,7 @@ export const DRONE_TYPES = {
   wing: {
     key: 'wing', name: 'Aile volante kamikaze', desc: 'Lancée à la main, 160 km/h, très longue portée, pas de vol stationnaire. Charge de 3 kg.',
     kind: 'wing', mass: 3.5, hp: 2, size: 0.3, radius: 0.55, landed: 0.08, weapon: 'wing', bombs: 0, range: 1.8, cam: 5, fpv: [0, 0.07, -0.42],
-    thrust: 12, drag: 12 / (45 * 45), stall: 13,
+    thrust: 6, propV: 55, drag: (6 * (1 - 45 / 55)) / (45 * 45), stall: 13, // poussée statique/poids ≈ 0,6, qui baisse avec la vitesse
   },
 };
 export const TYPE_ORDER = ['fpv', 'mavic', 'bomber', 'wing'];
@@ -292,6 +292,7 @@ const DRAG_LIN = 0.06;
 const MOTOR_TAU = 0.045;
 const RATE_TAU = 0.06;
 const ACRO_RATE = 4.0, ACRO_YAW = 3.0;
+const WING_ROLL_RATE = 4.5, WING_PITCH_RATE = 1.4; // aile en mode manuel : ~260 °/s en roulis
 const WIND = new THREE.Vector3(2.2, 0, 0.7); // même vent que la fumée (effects.js)
 const STEP = 1 / 240;
 
@@ -321,6 +322,7 @@ export class Drone {
     this.yaw = 0; this.pitch = 0; this.roll = 0;
     this.ground = 0;
     this.time = 0;
+    this.stalled = 0; this.dropDir = 1; // décrochage de l'aile (0 à 1) et côté de l'aile qui tombe
     this.state = 'landed'; // landed | flying | falling | destroyed
     this.setType('fpv');
   }
@@ -386,6 +388,16 @@ export class Drone {
   setMode(m) {
     this.mode = m;
     this.heading = this.yaw;
+    if (this.cfg.kind !== 'wing') return;
+    this.w.set(0, 0, 0);
+    if (m === 'stab' && this.state === 'flying') {
+      // retour au vol assisté : le stabilisateur repart de la trajectoire actuelle et remet l'aile à plat
+      const V = Math.max(1, this.vel.length());
+      this.air = this.vel.length();
+      this.heading = Math.atan2(-this.vel.x, -this.vel.z);
+      this.climbA = Math.asin(clamp(this.vel.y / V, -1, 1));
+      this.bank = clamp(-this.roll, -1.1, 1.1);
+    }
   }
 
   spawn(padPos, yaw) {
@@ -463,7 +475,13 @@ export class Drone {
       if (wing) {
         // lancer à la main par l'opérateur, debout au bord de la fosse : un peu de hauteur et de vitesse
         this.pos.y += 1.7;
-        this.air = 19; this.climbA = 0.32; this.bank = 0; this.thr = 0.75; this.launchT = 2.5;
+        this.air = 19; this.climbA = 0.32; this.bank = 0; this.thr = 1; this.launchT = 2.5; this.stalled = 0;
+        if (this.mode === 'acro') { // lancer en mode manuel : l'aile part sur sa lancée, au pilote de la tenir
+          this.launchT = 0;
+          this.q.setFromEuler(_e.set(this.climbA, this.heading, 0));
+          this.vel.set(0, 0, -this.air).applyQuaternion(this.q);
+          this.w.set(0, 0, 0);
+        }
       } else this.thrust = this.cfg.mass * G * 1.05;
     }
 
@@ -535,23 +553,34 @@ export class Drone {
   // à plat quand on lâche ; le virage découle de l'inclinaison ; gaz persistants (Espace / Maj).
   wingPhysics(dt, inp) {
     const c = this.cfg;
-    if (this.state === 'flying') {
+    if (this.state === 'flying' && this.mode === 'acro') {
+      if (inp.mdx) this.q.multiply(_q.setFromAxisAngle(_up.set(0, 1, 0), -inp.mdx * 0.002));
+      const n = Math.max(1, Math.ceil(dt / STEP)), h = dt / n;
+      for (let k = 0; k < n; k++) this.wingAcro(h, inp);
+    } else if (this.state === 'flying') {
       this.thr = clamp(this.thr + inp.up * dt * 0.7, 0, 1);
-      const bankT = clamp(inp.right * 1.05 + this.bias.z * 0.1, -1.1, 1.1);
-      let climbT = -inp.forward * 0.6;
+      // décrochage sous la vitesse minimale : le nez tombe, une aile s'enfonce, les commandes deviennent molles
+      // une fois décrochée, l'aile ne raccroche qu'après avoir repris de la vitesse (nez bas)
+      if (this.air < c.stall && !this.stalled) { this.stallLatch = true; this.dropDir = Math.random() < 0.5 ? -1 : 1; }
+      else if (this.air > c.stall * 1.3) this.stallLatch = false;
+      const st = this.stallLatch ? Math.max(0.6, clamp((c.stall * 1.3 - this.air) / (c.stall * 0.5), 0, 1)) : 0;
+      this.stalled = st;
+      const ctl = 1 - 0.7 * st;
+      const bankT = clamp(inp.right * 1.05 * ctl + this.bias.z * 0.1 + st * this.dropDir * 0.9, -1.1, 1.1);
+      let climbT = -inp.forward * 0.6 * ctl;
       if (this.launchT > 0) { this.launchT -= dt; climbT = Math.max(climbT, 0.3); } // montée initiale après le lancer
-      if (this.air < c.stall) climbT = Math.min(climbT, -0.35 * (1 - this.air / c.stall) - 0.1); // décrochage : le nez tombe
+      if (st > 0) climbT = Math.min(climbT, -0.25 - 0.8 * st); // le nez tombe
       this.bank += (bankT - this.bank) * Math.min(1, dt * 3.5);
-      this.climbA += (climbT - this.climbA) * Math.min(1, dt * 2.5);
+      this.climbA += (climbT - this.climbA) * Math.min(1, dt * (2.5 + st * 2));
       this.heading += (-(G * Math.tan(this.bank)) / Math.max(8, this.air) - inp.yaw * 0.5) * dt - inp.mdx * 0.002;
       // vitesse air : poussée, traînée, gravité le long de la trajectoire
-      const acc = this.thr * c.thrust * this.thrustK - c.drag * this.air * this.air * (1 + Math.abs(this.bank) * 0.35) - G * Math.sin(this.climbA);
+      const acc = this.thr * this.propThrust(this.air) - c.drag * this.air * this.air * (1 + Math.abs(this.bank) * 0.35) - G * Math.sin(this.climbA);
       this.air = Math.max(0, this.air + acc * dt);
       const t = this.time, gust = 0.015 * (1 + this.shake * 4);
       const yaw = this.heading + Math.sin(t * 1.7) * gust, pitch = this.climbA + Math.sin(t * 2.3 + 1) * gust;
       this.q.setFromEuler(_e.set(pitch, yaw, -this.bank + Math.sin(t * 3.1) * gust * 2));
       const dir = _v.set(0, 0, -1).applyQuaternion(_q.setFromEuler(_e.set(this.climbA, this.heading, 0)));
-      const sink = this.air < c.stall ? (c.stall - this.air) * 0.9 : 0;
+      const sink = this.air < c.stall ? (c.stall - this.air) * 1.4 : 0;
       this.vel.copy(dir).multiplyScalar(this.air);
       this.vel.y -= sink;
     } else {
@@ -562,6 +591,61 @@ export class Drone {
       this.q.multiply(_q.setFromAxisAngle(_a.set(0.3, 1, 0.6).normalize(), wl * dt)).normalize();
       this.thr = 0;
     }
+  }
+
+  // poussée de l'hélice (accélération, m/s²) : maximale à l'arrêt, nulle quand l'air arrive à la vitesse du pas
+  propThrust(v) {
+    return this.cfg.thrust * this.thrustK * clamp(1 - v / this.cfg.propV, 0, 1);
+  }
+
+  // Aile volante en mode manuel (ACRO) : modèle aérodynamique. Le manche commande les vitesses de roulis et de
+  // tangage (élevons) et rien ne ramène l'aile à plat : loopings, tonneaux et vol sur le dos sont possibles.
+  // Portance perpendiculaire à la trajectoire (incidence, décrochage), traînée induite, poussée, gravité ;
+  // l'aile s'aligne d'elle-même sur sa trajectoire (stabilité de girouette) ; gouvernes molles à basse vitesse.
+  wingAcro(h, inp) {
+    const c = this.cfg;
+    this.thr = clamp(this.thr + inp.up * h * 0.7, 0, 1);
+    const V = this.vel.length();
+    const vb = _v.copy(this.vel).applyQuaternion(_q.copy(this.q).invert()); // vitesse dans le repère de l'aile
+    const alpha = V > 1 ? Math.atan2(-vb.y, -vb.z) : 0;                       // incidence
+    const beta = V > 1 ? Math.atan2(vb.x, -vb.z) : 0;                         // dérapage
+    // vitesses de rotation demandées (rad/s, repère de l'aile : x tangage, y lacet, z roulis)
+    // décrochage : incidence au-delà de l'angle critique, ou vitesse trop faible pour porter l'aile
+    const st = Math.max(clamp((Math.abs(alpha) - 0.2) / 0.12, 0, 1), clamp((c.stall * 0.9 - V) / (c.stall * 0.4), 0, 1));
+    if (st > 0.2 && this.stalled <= 0.2) this.dropDir = Math.random() < 0.5 ? -1 : 1;
+    this.stalled = st;
+    // gouvernes : efficacité proportionnelle à la vitesse, presque nulle aile décrochée ;
+    // stabilité de girouette : le nez revient dans le vent relatif, même lentement (centre de gravité en avant)
+    const auth = clamp(V / 22, 0.1, 1.15) * (1 - 0.75 * st);
+    const vane = clamp(V / 22, 0.6, 1.15);
+    const t = this.time, gust = 0.25 * (1 + this.shake * 4);
+    const wT = _a.set(
+      -inp.forward * WING_PITCH_RATE * auth - alpha * 1.5 * vane + Math.sin(t * 2.3 + 1) * gust,
+      -inp.yaw * 0.8 * auth - beta * 3 * vane,
+      -inp.right * WING_ROLL_RATE * auth + Math.sin(t * 3.1) * gust * 2 + st * this.dropDir * 2.8, // une aile tombe
+    );
+    wT.add(this.bias.clone().multiplyScalar(0.3));
+    this.w.lerp(wT, 1 - Math.exp(-h / 0.08));
+    const wl = this.w.length();
+    if (wl > 1e-6) this.q.multiply(_q.setFromAxisAngle(_up.copy(this.w).divideScalar(wl), wl * h)).normalize();
+    // forces (en accélérations)
+    let CL = 0.12 + 4.5 * alpha;                                            // coefficient de portance
+    if (alpha > 0.2) CL = Math.max(0.25, 1.02 - (alpha - 0.2) * 5);         // décrochage : la portance s'effondre
+    else if (alpha < -0.22) CL = Math.min(-0.2, -0.87 - (alpha + 0.22) * 5);
+    const KL = G / (1.02 * c.stall * c.stall);                              // 1 g de portance au décrochage
+    const fwd = _up.set(0, 0, -1).applyQuaternion(this.q);
+    const acc = new THREE.Vector3(0, -G, 0).addScaledVector(fwd, this.thr * this.propThrust(-vb.z));
+    if (V > 0.5) {
+      const vDir = this.vel.clone().divideScalar(V);
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.q);
+      const liftDir = new THREE.Vector3().crossVectors(right, vDir).normalize();
+      acc.addScaledVector(liftDir, KL * CL * V * V);
+      acc.addScaledVector(right, -KL * 0.4 * beta * V * V);                  // dérapage
+      const deep = Math.abs(alpha) > 0.2 ? Math.min(1, Math.abs(alpha) - 0.2) * 4 : 0; // traînée de l'aile décrochée
+      acc.addScaledVector(vDir, -c.drag * V * V * (1 + 0.8 * CL * CL + deep));
+    }
+    this.vel.addScaledVector(acc, h);
+    this.air = this.vel.length();
   }
 
   // un pas de physique du multicoptère : contrôleur de vol, moteurs, forces
