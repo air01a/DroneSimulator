@@ -1,133 +1,355 @@
-// Le drone : modèle 3D (quadricoptère) et modèle de vol arcade.
+// Les drones : quatre types (FPV kamikaze, Mavic largueur de grenade, hexacoptère bombardier lourd,
+// aile volante kamikaze), leurs modèles 3D et leurs modèles de vol.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { PLAY_HALF, WATER_Y } from './terrain.js';
 
 const clamp = THREE.MathUtils.clamp;
 
-function buildModel() {
-  const g = new THREE.Group();
-  const M = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2, ...o });
-  const carbon = M(0x151617, { metalness: 0.4, roughness: 0.45 });
-  const body = M(0x343a2e, { roughness: 0.75 });
-  const motor = M(0x3c3f42, { metalness: 0.85, roughness: 0.3 });
-  const prop = M(0x1a1a1a);
-  const batt = M(0x3f4a5a);
-  const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, parent = g) => {
+// ---------------------------------------------------------------- Types de drones
+//  mass (kg), twr : rapport poussée/poids, dragQ : traînée quadratique (vitesse max), climb/descent (m/s),
+//  kp : raideur de l'assiette (STAB), angAcc : accélération angulaire max, tilt : inclinaison par défaut (°),
+//  hp : résistance aux tirs, size : rayon « utile » pour les tireurs, radius : rayon de collision,
+//  landed : hauteur du centre posé au sol, weapon : munition (weapons.js), bombs : grenades emportées
+//  (0 : drone kamikaze), range : portée radio relative, cam : distance de la caméra poursuite,
+//  fpv : position de la caméra embarquée
+export const DRONE_TYPES = {
+  fpv: {
+    key: 'fpv', name: 'FPV kamikaze', desc: 'Quadri 7 pouces, rapide et nerveux. Charge creuse PG-7 : explose à l\'impact.',
+    kind: 'quad', mass: 2.1, twr: 2.4, dragQ: 0.011, climb: 8, descent: 6, kp: 7, angAcc: 60, tilt: 40,
+    hp: 3, size: 0.2, radius: 0.32, landed: 0.07, weapon: 'charge', bombs: 0, range: 1, cam: 3.4, fpv: [0, 0.06, -0.25],
+  },
+  mavic: {
+    key: 'mavic', name: 'Mavic + grenade', desc: 'Petit quadri stable et discret, caméra de largage. Une grenade VOG-17 ; revient se réarmer à la base.',
+    kind: 'quad', mass: 0.95, twr: 2.0, dragQ: 0.02, climb: 6, descent: 5, kp: 5, angAcc: 40, tilt: 30,
+    hp: 2, size: 0.12, radius: 0.24, landed: 0.07, weapon: 'vog', bombs: 1, range: 1.25, cam: 2.4, fpv: [0, -0.02, -0.14],
+  },
+  bomber: {
+    key: 'bomber', name: 'Bombardier lourd', desc: 'Hexacoptère de 10 kg (type « Vampire »), lent et bruyant, grande portée. Trois grenades antichar RKG-3.',
+    kind: 'quad', mass: 9.5, twr: 1.9, dragQ: 0.02, climb: 4, descent: 4, kp: 3.5, angAcc: 22, tilt: 25,
+    hp: 5, size: 0.45, radius: 0.72, landed: 0.36, weapon: 'rkg', bombs: 3, range: 1.5, cam: 6, fpv: [0, -0.12, -0.36],
+  },
+  wing: {
+    key: 'wing', name: 'Aile volante kamikaze', desc: 'Lancée à la main, 160 km/h, très longue portée, pas de vol stationnaire. Charge de 3 kg.',
+    kind: 'wing', mass: 3.5, hp: 2, size: 0.3, radius: 0.55, landed: 0.08, weapon: 'wing', bombs: 0, range: 1.8, cam: 5, fpv: [0, 0.07, -0.42],
+    thrust: 12, drag: 12 / (45 * 45), stall: 13,
+  },
+};
+export const TYPE_ORDER = ['fpv', 'mavic', 'bomber', 'wing'];
+
+// ---------------------------------------------------------------- Modèles 3D
+
+const M = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2, ...o });
+const discMat = () => new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.17, depthWrite: false, side: THREE.DoubleSide });
+
+function adder(g) {
+  return (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, parent = g) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
     m.castShadow = true;
     parent.add(m);
     return m;
   };
-  const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+}
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const cylZ = (r, l, seg = 12) => new THREE.CylinderGeometry(r, r, l, seg).rotateX(Math.PI / 2);
 
-  add(box(0.12, 0.012, 0.22), carbon, 0, 0, 0);          // plaque inférieure
-  add(box(0.1, 0.04, 0.14), body, 0, 0.026, 0);          // électronique
-  add(box(0.075, 0.045, 0.13), batt, 0, 0.07, 0.01);     // batterie
-  add(box(0.08, 0.05, 0.016), M(0xb03a2e), 0, 0.07, 0.01); // sangle
-  add(box(0.045, 0.04, 0.035), body, 0, 0.022, -0.105);  // caméra
-  add(new THREE.CylinderGeometry(0.013, 0.013, 0.012, 14), M(0x050505, { metalness: 0.9, roughness: 0.1 }), 0, 0.024, -0.128, Math.PI / 2);
-  add(new THREE.CylinderGeometry(0.003, 0.003, 0.08), carbon, 0, 0.07, 0.1, -0.6);   // antenne
-
-  const props = [];
-  const corners = [[1, -1], [-1, -1], [1, 1], [-1, 1]];
-  corners.forEach(([sx, sz], i) => {
-    const dx = sx * Math.SQRT1_2, dz = sz * Math.SQRT1_2;
-    add(box(0.022, 0.009, 0.21), carbon, dx * 0.1, 0, dz * 0.1, 0, Math.atan2(dx, dz));
-    add(new THREE.CylinderGeometry(0.016, 0.018, 0.024, 14), motor, dx * 0.2, 0.016, dz * 0.2);
-    const p = new THREE.Group();
-    p.position.set(dx * 0.2, 0.032, dz * 0.2);
-    for (let b = 0; b < 3; b++) {
-      const a = (b / 3) * Math.PI * 2;
-      add(box(0.085, 0.003, 0.016), prop, Math.cos(a) * 0.045, 0, Math.sin(a) * 0.045, 0, -a, 0, p);
+// ---- Textures et matériaux partagés (générés une fois)
+let TX = null;
+function textures() {
+  if (TX) return TX;
+  const canvas = (n, draw) => {
+    const c = document.createElement('canvas');
+    c.width = c.height = n;
+    draw(c.getContext('2d'), n);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 4;
+    return t;
+  };
+  // fibre de carbone : tissage sergé (bandes alternées claires / sombres)
+  const carbon = canvas(64, (g, n) => {
+    const k = 8;
+    for (let i = 0; i < n / k; i++) {
+      for (let j = 0; j < n / k; j++) {
+        const hor = (i + j) % 2 === 0;
+        const gr = hor ? g.createLinearGradient(i * k, 0, i * k + k, 0) : g.createLinearGradient(0, j * k, 0, j * k + k);
+        gr.addColorStop(0, '#16181a'); gr.addColorStop(0.5, '#34383c'); gr.addColorStop(1, '#16181a');
+        g.fillStyle = gr;
+        g.fillRect(i * k, j * k, k, k);
+      }
     }
-    const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(0.092, 24).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide })
-    );
-    p.add(disc);
-    g.add(p);
-    props.push(p);
-    // feux de navigation à l'arrière
-    if (sz > 0) add(new THREE.SphereGeometry(0.008, 8, 6), new THREE.MeshBasicMaterial({ color: sx > 0 ? 0x30ff60 : 0xff3030 }), dx * 0.2, -0.006, dz * 0.2);
   });
-
-  g.scale.setScalar(1.8);
-  return { group: g, props };
+  carbon.repeat.set(6, 6);
+  // camouflage de l'aile : taches olive, brunes et noires sur fond vert-gris, gouvernes marquées
+  let seed = 11;
+  const R = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const camo = canvas(512, (g, n) => {
+    g.fillStyle = '#5d6650'; g.fillRect(0, 0, n, n);
+    for (const [col, count, size] of [['#6f6c50', 26, 70], ['#3f4735', 30, 60], ['#2b2e25', 22, 34]]) {
+      g.fillStyle = col;
+      for (let i = 0; i < count; i++) {
+        const x = R() * n, y = R() * n, r = size * (0.5 + R());
+        g.beginPath();
+        for (let a = 0; a < 6.3; a += 0.5) {
+          const rr = r * (0.6 + R() * 0.5);
+          g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr * 0.6);
+        }
+        g.fill();
+      }
+    }
+    // usure : petits points clairs
+    g.fillStyle = 'rgba(200,200,180,0.12)';
+    for (let i = 0; i < 900; i++) g.fillRect(R() * n, R() * n, 1.5, 1.5);
+  });
+  TX = { carbon, camo };
+  return TX;
 }
 
-// Modèle téléchargé (une seule pièce) : on ajoute des disques flous tournants pour les hélices
-function fromModel({ object, size }) {
+let MT = null;
+function mats() {
+  if (MT) return MT;
+  const t = textures();
+  MT = {
+    carbon: new THREE.MeshStandardMaterial({ map: t.carbon, roughness: 0.35, metalness: 0.3 }),
+    grey: new THREE.MeshStandardMaterial({ color: 0x6b6e72, roughness: 0.42, metalness: 0.05 }),
+    darkGrey: new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.5, metalness: 0.05 }),
+    black: new THREE.MeshStandardMaterial({ color: 0x141516, roughness: 0.55, metalness: 0.1 }),
+    prop: new THREE.MeshStandardMaterial({ color: 0x161718, roughness: 0.4, metalness: 0.05, side: THREE.DoubleSide }),
+    bell: new THREE.MeshStandardMaterial({ color: 0x8a8d92, roughness: 0.28, metalness: 0.9 }),
+    stator: new THREE.MeshStandardMaterial({ color: 0x8a4a22, roughness: 0.45, metalness: 0.7 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x05070a, roughness: 0.05, metalness: 0.9 }),
+    olive: new THREE.MeshStandardMaterial({ color: 0x4b5340, roughness: 0.7, metalness: 0.1 }),
+    battery: new THREE.MeshStandardMaterial({ color: 0x1d2024, roughness: 0.6, metalness: 0.1 }),
+    label: new THREE.MeshStandardMaterial({ color: 0xc9a227, roughness: 0.6 }),
+    strap: new THREE.MeshStandardMaterial({ color: 0x8e2b22, roughness: 0.9 }),
+    camo: new THREE.MeshStandardMaterial({ map: t.camo, roughness: 0.8, metalness: 0 }),
+    ledR: new THREE.MeshBasicMaterial({ color: 0xff3020 }),
+    ledG: new THREE.MeshBasicMaterial({ color: 0x30ff60 }),
+    ledW: new THREE.MeshBasicMaterial({ color: 0xfff4dc }),
+  };
+  return MT;
+}
+
+// pale d'hélice effilée (le long de +x), profil à plat, épaisseur th
+function bladeGeo(len, chord, th) {
+  const s = new THREE.Shape();
+  s.moveTo(0, -chord * 0.3);
+  s.bezierCurveTo(len * 0.3, -chord * 0.62, len * 0.75, -chord * 0.48, len * 0.97, -chord * 0.16);
+  s.quadraticCurveTo(len * 1.01, chord * 0.05, len * 0.93, chord * 0.2);
+  s.bezierCurveTo(len * 0.7, chord * 0.42, len * 0.3, chord * 0.45, 0, chord * 0.3);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: th, bevelEnabled: false, curveSegments: 6 });
+  g.translate(0, 0, -th / 2).rotateX(-Math.PI / 2);
+  return g;
+}
+
+// FPV : modèle téléchargé (une seule pièce) + disques flous pour les hélices
+function fpvModel({ object, size }) {
   const g = new THREE.Group();
   g.add(object.clone());
-  g.position.y = -0.07; // dessous du drone posé au sol (voir LANDED_OFFSET)
+  g.position.y = -0.07;
   const props = [];
-  const discMat = new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide });
   const r = size.x * 0.2, ox = size.x * 0.27, oz = size.z * 0.27;
   for (const [sx, sz] of [[1, -1], [-1, -1], [1, 1], [-1, 1]]) {
     const p = new THREE.Group();
     p.position.set(sx * ox, size.y * 0.62, sz * oz);
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 24).rotateX(-Math.PI / 2), discMat);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 24).rotateX(-Math.PI / 2), discMat());
     disc.userData.noAO = true;
     p.add(disc);
     g.add(p);
     props.push(p);
   }
-  return { group: g, props };
+  return { group: g, props, bombs: [] };
 }
 
-const LANDED_OFFSET = 0.07;  // hauteur du centre du drone au-dessus du sol quand il est posé
-const RADIUS = 0.32;         // rayon de collision
+// grenade VOG-17 (corps, ogive, empennage imprimé) ; axe vertical, pointe en bas
+export function vogMesh() {
+  const g = new THREE.Group(), add = adder(g);
+  const body = M(0x5d6448, { metalness: 0.5 }), fin = M(0xd8d2c0, { roughness: 0.8 });
+  add(new THREE.CylinderGeometry(0.015, 0.015, 0.07, 12), body, 0, 0, 0);
+  add(new THREE.ConeGeometry(0.015, 0.03, 12), body, 0, -0.05, 0, Math.PI);
+  add(box(0.04, 0.035, 0.004), fin, 0, 0.05, 0);
+  add(box(0.004, 0.035, 0.04), fin, 0, 0.05, 0);
+  return g;
+}
+// grenade antichar RKG-3 : corps cylindrique, poignée et stabilisateur
+export function rkgMesh() {
+  const g = new THREE.Group(), add = adder(g);
+  const body = M(0x3f4a35, { metalness: 0.4 }), dark = M(0x1e1f1b);
+  add(new THREE.CylinderGeometry(0.035, 0.035, 0.13, 14), body, 0, 0, 0);
+  add(new THREE.SphereGeometry(0.035, 14, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), body, 0, -0.065, 0);
+  add(new THREE.CylinderGeometry(0.022, 0.026, 0.16, 12), dark, 0, 0.14, 0);
+  add(new THREE.CylinderGeometry(0.04, 0.03, 0.03, 12), M(0x6a6c60), 0, 0.23, 0);
+  return g;
+}
+
+// hélice d'un modèle téléchargé : pales (géométrie centrée sur le moyeu) + disque flou
+function modelRotor(g, src, mat) {
+  const p = new THREE.Group();
+  p.position.copy(src.pos);
+  const bl = new THREE.Group();
+  const blades = new THREE.Mesh(src.geometry, mat);
+  blades.castShadow = true;
+  bl.add(blades);
+  p.add(bl);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(src.r, 32).rotateX(-Math.PI / 2), discMat());
+  disc.userData.noAO = true;
+  p.add(disc);
+  p.userData = { blades: bl, disc };
+  g.add(p);
+  return p;
+}
+
+// pose le modèle : point le plus bas à `landed` sous le centre du drone
+function seat(g, landed) {
+  g.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(g);
+  g.position.y = -landed - b.min.y;
+}
+
+// Mavic 3 (modèle téléchargé) + largueur imprimé en 3D sous le ventre avec une grenade VOG-17
+function mavicModel(src) {
+  const g = new THREE.Group(), add = adder(g), m = mats();
+  const body = add(src.geometry, m.grey, 0, 0, 0);
+  body.receiveShadow = true;
+  const props = src.props.map((p) => modelRotor(g, p, m.prop));
+  const b = src.geometry.boundingBox;
+  // largueur : boîtier, servo, mâchoire qui tient la grenade (sous le ventre, entre les bras)
+  const y = b.min.y + 0.035, z = (b.min.z + b.max.z) / 2 + 0.03;
+  add(new RoundedBoxGeometry(0.045, 0.025, 0.055, 2, 0.006), m.olive, 0, y - 0.012, z);
+  add(box(0.012, 0.03, 0.012), m.olive, 0, y - 0.036, z);
+  const bomb = vogMesh();
+  bomb.position.set(0, y - 0.095, z);
+  g.add(bomb);
+  seat(g, DRONE_TYPES.mavic.landed); // posé sur la grenade, comme les vrais (pieds rallongés)
+  return { group: g, props, bombs: [bomb] };
+}
+
+// Hexacoptère lourd (modèle téléchargé, repeint en olive) + rail de largage à trois grenades RKG-3
+function bomberModel(src) {
+  const g = new THREE.Group(), add = adder(g), m = mats();
+  const body = add(src.geometry, src.material, 0, 0, 0);
+  body.receiveShadow = true;
+  const props = src.props.map((p) => modelRotor(g, p, m.prop));
+  seat(g, DRONE_TYPES.bomber.landed);
+  const b = src.geometry.boundingBox;
+  const y = b.min.y + (b.max.y - b.min.y) * 0.45; // sous le moyeu, entre les jambes du train
+  add(box(0.06, 0.02, 0.36), m.black, 0, y, 0);
+  const bombs = [];
+  for (let i = 0; i < 3; i++) {
+    const z = -0.12 + i * 0.12;
+    add(box(0.04, 0.03, 0.035), m.darkGrey, 0, y - 0.025, z);
+    const r = rkgMesh();
+    r.position.set(0, y - 0.16, z);
+    g.add(r);
+    bombs.push(r);
+  }
+  return { group: g, props, bombs };
+}
+
+// Aile volante (modèle téléchargé) : peinture camouflée, nacelle grise, hélice propulsive ; charge sous la nacelle
+function wingModel(src) {
+  const g = new THREE.Group(), add = adder(g), m = mats();
+  const mat = m.camo.clone();
+  mat.vertexColors = true;
+  mat.side = THREE.DoubleSide;
+  const wing = add(src.geometry, mat, 0, 0, 0);
+  wing.receiveShadow = true;
+  // hélice propulsive bipale derrière la bague du moteur
+  const p = new THREE.Group();
+  p.position.copy(src.hub).add(new THREE.Vector3(0, 0, 0.012));
+  p.rotation.x = Math.PI / 2;
+  const bl = new THREE.Group();
+  const geo = bladeGeo(0.17, 0.035, 0.004);
+  for (let i = 0; i < 2; i++) {
+    const blade = new THREE.Mesh(geo, m.prop);
+    blade.rotation.set(0.22, i * Math.PI, 0, 'YXZ');
+    blade.castShadow = true;
+    bl.add(blade);
+  }
+  add(new THREE.ConeGeometry(src.ringR * 0.8, 0.05, 14), m.darkGrey, 0, 0.02, 0, 0, 0, 0, bl); // cône d'hélice
+  p.add(bl);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.17, 32).rotateX(-Math.PI / 2), discMat());
+  disc.userData.noAO = true;
+  p.add(disc);
+  p.userData = { blades: bl, disc };
+  g.add(p);
+  const b = src.geometry.boundingBox;
+  add(cylZ(0.035, 0.2), m.olive, 0, b.min.y + 0.01, -0.12);
+  seat(g, DRONE_TYPES.wing.landed);
+  return { group: g, props: [p], bombs: [] };
+}
+
+// ---------------------------------------------------------------- Physique
+
 const CRASH_VSPEED = 4;      // m/s : vitesse verticale d'impact au-delà de laquelle le drone se brise
 const CRASH_HSPEED = 6;      // m/s : idem à l'horizontale
 const OBSTACLE_SPEED = 1.5;  // m/s : en dessous, un contact avec un obstacle n'est qu'un frôlement
-
-// ---- Physique du quadricoptère (FPV 7 pouces avec sa charge)
 const G = 9.81;
-const MASS = 2.1;                 // kg
-const TMAX = MASS * G * 2.4;      // poussée maximale des 4 moteurs (rapport poussée/poids 2,4)
-const HOVER = (MASS * G) / TMAX;  // gaz nécessaires au vol stationnaire (~42 %)
-const DRAG_LIN = 0.06;            // traînée linéaire (1/s)
-const DRAG_QUAD = 0.011;          // traînée quadratique (1/m) → ~110 km/h en palier à 55° d'inclinaison
-const MOTOR_TAU = 0.045;          // s : temps de réponse des moteurs
-const RATE_TAU = 0.06;            // s : réponse du contrôleur de vitesse angulaire
-const MAX_ANG_ACC = 60;           // rad/s²
-const ANGLE_KP = 7;               // mode STAB : rappel de l'assiette (1/s)
-const ACRO_RATE = 4.0, ACRO_YAW = 3.0; // rad/s au manche plein (mode ACRO)
-const CLIMB = 8, DESCENT = 6;     // m/s : vitesses verticales commandées en mode STAB
+const DRAG_LIN = 0.06;
+const MOTOR_TAU = 0.045;
+const RATE_TAU = 0.06;
+const ACRO_RATE = 4.0, ACRO_YAW = 3.0;
 const WIND = new THREE.Vector3(2.2, 0, 0.7); // même vent que la fumée (effects.js)
-const STEP = 1 / 240;             // pas d'intégration de la physique
+const STEP = 1 / 240;
 
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _v = new THREE.Vector3(), _a = new THREE.Vector3(), _up = new THREE.Vector3();
 
 export class Drone {
-  constructor(scene, model = null) {
-    const { group, props } = model ? fromModel(model) : buildModel();
+  constructor(scene, models) {
     this.root = new THREE.Group();
-    this.root.add(group);
-    this.model = group;
-    this.props = props;
     scene.add(this.root);
+    const d = models.drones;
+    this.bodies = {
+      fpv: fpvModel(models.drone),
+      mavic: mavicModel(d.mavic),
+      bomber: bomberModel(d.bomber),
+      wing: wingModel(d.wing),
+    };
+    for (const b of Object.values(this.bodies)) { b.group.visible = false; this.root.add(b.group); }
 
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.q = new THREE.Quaternion();   // orientation (repère du drone : x droite, y haut, -z avant)
     this.w = new THREE.Vector3();      // vitesse angulaire, repère du drone (rad/s)
     this.thrust = 0;                   // N
-    this.mode = 'stab';                // stab : assiette et altitude assistées ; acro : vitesses angulaires, gaz directs
-    this.maxTilt = THREE.MathUtils.degToRad(40); // inclinaison maximale en STAB (molette)
-    this.heading = 0;                  // cap visé en STAB
+    this.mode = 'stab';
+    this.heading = 0;
     this.yaw = 0; this.pitch = 0; this.roll = 0;
     this.ground = 0;
     this.time = 0;
     this.state = 'landed'; // landed | flying | falling | destroyed
+    this.setType('fpv');
+  }
+
+  setType(key) {
+    this.type = key;
+    this.cfg = DRONE_TYPES[key];
+    const c = this.cfg;
+    for (const [k, b] of Object.entries(this.bodies)) b.group.visible = k === key;
+    const b = this.bodies[key];
+    this.model = b.group;
+    this.props = b.props;
+    this.bombMeshes = b.bombs;
+    this.maxTilt = THREE.MathUtils.degToRad(c.tilt ?? 40);
+    if (c.kind === 'quad') {
+      this.tmax = c.mass * G * c.twr;
+      this.hover = (c.mass * G) / this.tmax;
+    }
+    this.rearm();
     this.repair();
   }
 
-  // dégâts dus aux tirs : points de vie, perte de poussée, déséquilibre (moteur ou hélice touchés)
+  rearm() {
+    this.bombs = this.cfg.bombs;
+    this.bombMeshes.forEach((m) => { m.visible = true; });
+  }
+
   repair() {
-    this.hp = 3;
+    this.hp = this.cfg.hp;
     this.thrustK = 1;
     this.shake = 0;
     this.bias = new THREE.Vector3();
@@ -138,7 +360,8 @@ export class Drone {
   hit() {
     if (this.state !== 'flying') return null;
     this.hp -= Math.random() < 0.25 ? 3 : 1; // batterie, contrôleur ou caméra : coup fatal
-    this.w.add(new THREE.Vector3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 6));
+    const k = this.cfg.kind === 'wing' ? 0.6 : 1;
+    this.w.add(new THREE.Vector3((Math.random() - 0.5) * 6 * k, (Math.random() - 0.5) * 3 * k, (Math.random() - 0.5) * 6 * k));
     if (this.hp <= 0) {
       this.shotDown = true;
       this.state = 'falling';
@@ -150,38 +373,38 @@ export class Drone {
     return 'hit';
   }
 
-  // direction avant à l'horizontale (pour la caméra poursuite)
   get forward() {
     const f = _v.set(0, 0, -1).applyQuaternion(this.q).setY(0);
     if (f.lengthSq() < 1e-4) f.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     return f.normalize().clone();
   }
   get alive() { return this.state !== 'destroyed'; }
-  get throttle() { return this.thrust / TMAX; }
+  get throttle() { return this.cfg.kind === 'wing' ? (this.state === 'landed' ? 0 : this.thr) : this.thrust / this.tmax; }
   get speed() { return this.vel.length(); }
+  get kamikaze() { return this.cfg.bombs === 0; }
 
   setMode(m) {
     this.mode = m;
     this.heading = this.yaw;
   }
 
-  // nouveau drone posé sur la plateforme
   spawn(padPos, yaw) {
     this.pos.copy(padPos);
-    this.pos.y += LANDED_OFFSET;
+    this.pos.y += this.cfg.landed;
     this.vel.set(0, 0, 0);
     this.w.set(0, 0, 0);
     this.q.setFromEuler(_e.set(0, yaw, 0));
     this.heading = yaw;
     this.thrust = 0;
+    this.thr = 0.6; this.air = 0; this.bank = 0; this.climbA = 0;
     this.state = 'landed';
+    this.rearm();
     this.repair();
     this.model.visible = true;
     this.syncAngles();
     this.syncMesh();
   }
 
-  // perte de liaison : sécurité « failsafe », les moteurs se coupent et le drone tombe
   cutLink() {
     if (this.state === 'flying') {
       this.state = 'falling';
@@ -200,48 +423,63 @@ export class Drone {
     this.yaw = _e.y; this.pitch = _e.x; this.roll = _e.z;
   }
 
-  // gaz demandés en mode ACRO : manche au neutre = vol stationnaire (à plat)
   acroThrottle(up) {
-    return up >= 0 ? HOVER + up * (1 - HOVER) : HOVER * (1 + up);
+    return up >= 0 ? this.hover + up * (1 - this.hover) : this.hover * (1 + up);
+  }
+
+  // largage d'une grenade : renvoie { pos, vel, weapon } ou null
+  drop() {
+    if (this.state !== 'flying' || this.bombs <= 0) return null;
+    this.bombs--;
+    const m = this.bombMeshes[this.bombs];
+    if (m) m.visible = false;
+    const pos = this.pos.clone().add(_v.set(0, -0.25, 0).applyQuaternion(this.q));
+    return { pos, vel: this.vel.clone(), weapon: this.cfg.weapon };
   }
 
   /**
    * @param world { surface(x, z), hit(x, y, z, r), terrain(x, z) }
-   * @returns null ou un évènement { type: 'crash', water, pos, obstacle } | { type: 'landed' } | { type: 'takeoff' }
+   * @returns null ou un évènement { type: 'crash', ... } | { type: 'landed' } | { type: 'takeoff' }
    */
   update(dt, inp, world) {
     this.time += dt;
     let event = null;
     if (this.state === 'destroyed') return null;
-    if (inp.wheel) this.maxTilt = clamp(this.maxTilt - inp.wheel * 0.05, 0.26, 1.05);
+    const wing = this.cfg.kind === 'wing';
+    if (inp.wheel && !wing) this.maxTilt = clamp(this.maxTilt - inp.wheel * 0.05, 0.26, 1.05);
 
     if (this.state === 'landed') {
       this.ground = world.surface(this.pos.x, this.pos.z);
-      const go = this.mode === 'stab' ? inp.up > 0.3 : this.acroThrottle(inp.up) > HOVER * 1.15;
+      const go = wing || this.mode === 'stab' ? inp.up > 0.3 : this.acroThrottle(inp.up) > this.hover * 1.15;
       if (!go) {
         this.thrust = 0;
-        this.spinProps(dt, 18);
+        this.spinProps(dt, wing ? 0 : 18);
         this.syncMesh();
         return null;
       }
       this.state = 'flying';
-      this.thrust = MASS * G * 1.05;
       this.heading = this.yaw;
       event = { type: 'takeoff' };
+      if (wing) {
+        // lancer à la main par l'opérateur, debout au bord de la fosse : un peu de hauteur et de vitesse
+        this.pos.y += 1.7;
+        this.air = 19; this.climbA = 0.32; this.bank = 0; this.thr = 0.75; this.launchT = 2.5;
+      } else this.thrust = this.cfg.mass * G * 1.05;
     }
 
-    // la souris tourne le drone (lacet) directement
-    if (this.state === 'flying' && inp.mdx) {
-      if (this.mode === 'stab') this.heading -= inp.mdx * 0.0025;
-      else this.q.multiply(_q.setFromAxisAngle(_up.set(0, 1, 0), -inp.mdx * 0.0025));
+    if (wing) this.wingPhysics(dt, inp);
+    else {
+      if (this.state === 'flying' && inp.mdx) {
+        if (this.mode === 'stab') this.heading -= inp.mdx * 0.0025;
+        else this.q.multiply(_q.setFromAxisAngle(_up.set(0, 1, 0), -inp.mdx * 0.0025));
+      }
+      const n = Math.max(1, Math.ceil(dt / STEP)), h = dt / n;
+      const alt = this.pos.y - world.surface(this.pos.x, this.pos.z);
+      for (let k = 0; k < n; k++) this.physics(h, inp, alt);
     }
 
-    // ---- Intégration de la physique (pas fixes)
-    const n = Math.max(1, Math.ceil(dt / STEP)), h = dt / n;
-    const alt = this.pos.y - world.surface(this.pos.x, this.pos.z);
-    for (let k = 0; k < n; k++) this.physics(h, inp, alt);
-
-    // ---- Déplacement par petits pas, avec collisions : on ne traverse pas un tronc même à pleine vitesse
+    // ---- Déplacement par petits pas, avec collisions
+    const R = this.cfg.radius, LO = this.cfg.landed;
     const step = this.vel.clone().multiplyScalar(dt);
     const steps = Math.max(1, Math.ceil(step.length() / 0.25));
     step.divideScalar(steps);
@@ -253,29 +491,25 @@ export class Drone {
       if (this.pos.y > 650) { this.pos.y = 650; this.vel.y = Math.min(0, this.vel.y); }
 
       const speed = this.vel.length();
-      // obstacles
-      const obstacle = world.hit(this.pos.x, this.pos.y, this.pos.z, RADIUS);
+      const obstacle = world.hit(this.pos.x, this.pos.y, this.pos.z, R);
       if (obstacle) {
-        if (this.state === 'falling' || speed > OBSTACLE_SPEED) return this.crash(false, obstacle);
+        if (wing || this.state === 'falling' || speed > OBSTACLE_SPEED) return this.crash(false, obstacle);
         this.pos.sub(step);
         this.vel.multiplyScalar(-0.3);
         break;
       }
-      // eau
       const terrain = world.terrain(this.pos.x, this.pos.z);
-      if (terrain < WATER_Y && this.pos.y - RADIUS * 0.5 < WATER_Y) return this.crash(true);
-      // sol ou plateforme
+      if (terrain < WATER_Y && this.pos.y - R * 0.5 < WATER_Y) return this.crash(true);
       const surf = world.surface(this.pos.x, this.pos.z);
       this.ground = Math.max(surf, WATER_Y);
-      if (this.pos.y < surf + LANDED_OFFSET) {
+      if (this.pos.y < surf + LO) {
+        if (wing) return this.crash(false); // une aile ne se pose pas : la charge explose au sol
         const vs = -this.vel.y, hs = Math.hypot(this.vel.x, this.vel.z);
         const level = _up.set(0, 1, 0).applyQuaternion(this.q).y;
-        // impact trop rapide, ou drone trop penché : les hélices touchent le sol
         if (this.state === 'falling' || vs > CRASH_VSPEED || hs > CRASH_HSPEED || level < 0.75) return this.crash(false);
-        this.pos.y = surf + LANDED_OFFSET;
-        const wantsUp = this.mode === 'stab' ? inp.up > 0 : this.acroThrottle(inp.up) > HOVER * 1.1;
+        this.pos.y = surf + LO;
+        const wantsUp = this.mode === 'stab' ? inp.up > 0 : this.acroThrottle(inp.up) > this.hover * 1.1;
         if (!wantsUp && vs > -0.5) {
-          // posé : remise à plat, moteurs au ralenti
           this.vel.set(0, 0, 0);
           this.w.set(0, 0, 0);
           this.syncAngles();
@@ -286,96 +520,126 @@ export class Drone {
           break;
         }
         this.vel.y = Math.max(0, this.vel.y);
-        this.vel.x *= 0.9; this.vel.z *= 0.9; // frottement des patins
+        this.vel.x *= 0.9; this.vel.z *= 0.9;
       }
     }
     this.ground = Math.max(world.surface(this.pos.x, this.pos.z), WATER_Y);
 
     this.syncAngles();
-    this.spinProps(dt, 15 + (this.thrust / TMAX) * 120);
+    this.spinProps(dt, wing ? 20 + this.throttle * 160 : 15 + this.throttle * 120);
     this.syncMesh();
     return event;
   }
 
-  // un pas de physique : contrôleur de vol, moteurs, forces
+  // Aile volante (modèle arcade) : le manche commande l'inclinaison latérale et la pente, l'aile revient
+  // à plat quand on lâche ; le virage découle de l'inclinaison ; gaz persistants (Espace / Maj).
+  wingPhysics(dt, inp) {
+    const c = this.cfg;
+    if (this.state === 'flying') {
+      this.thr = clamp(this.thr + inp.up * dt * 0.7, 0, 1);
+      const bankT = clamp(inp.right * 1.05 + this.bias.z * 0.1, -1.1, 1.1);
+      let climbT = -inp.forward * 0.6;
+      if (this.launchT > 0) { this.launchT -= dt; climbT = Math.max(climbT, 0.3); } // montée initiale après le lancer
+      if (this.air < c.stall) climbT = Math.min(climbT, -0.35 * (1 - this.air / c.stall) - 0.1); // décrochage : le nez tombe
+      this.bank += (bankT - this.bank) * Math.min(1, dt * 3.5);
+      this.climbA += (climbT - this.climbA) * Math.min(1, dt * 2.5);
+      this.heading += (-(G * Math.tan(this.bank)) / Math.max(8, this.air) - inp.yaw * 0.5) * dt - inp.mdx * 0.002;
+      // vitesse air : poussée, traînée, gravité le long de la trajectoire
+      const acc = this.thr * c.thrust * this.thrustK - c.drag * this.air * this.air * (1 + Math.abs(this.bank) * 0.35) - G * Math.sin(this.climbA);
+      this.air = Math.max(0, this.air + acc * dt);
+      const t = this.time, gust = 0.015 * (1 + this.shake * 4);
+      const yaw = this.heading + Math.sin(t * 1.7) * gust, pitch = this.climbA + Math.sin(t * 2.3 + 1) * gust;
+      this.q.setFromEuler(_e.set(pitch, yaw, -this.bank + Math.sin(t * 3.1) * gust * 2));
+      const dir = _v.set(0, 0, -1).applyQuaternion(_q.setFromEuler(_e.set(this.climbA, this.heading, 0)));
+      const sink = this.air < c.stall ? (c.stall - this.air) * 0.9 : 0;
+      this.vel.copy(dir).multiplyScalar(this.air);
+      this.vel.y -= sink;
+    } else {
+      // chute : plus de portance, l'aile part en vrille
+      this.vel.y -= G * dt;
+      this.vel.multiplyScalar(1 - 0.15 * dt);
+      const wl = this.w.length() + 2;
+      this.q.multiply(_q.setFromAxisAngle(_a.set(0.3, 1, 0.6).normalize(), wl * dt)).normalize();
+      this.thr = 0;
+    }
+  }
+
+  // un pas de physique du multicoptère : contrôleur de vol, moteurs, forces
   physics(h, inp, alt) {
+    const c = this.cfg;
     const up = _up.set(0, 1, 0).applyQuaternion(this.q);
     const wT = _v;
     let tCmd = 0;
 
     if (this.state === 'flying') {
       if (this.mode === 'stab') {
-        // manches → assiette visée (tangage, roulis) et cap ; altitude : vitesse verticale visée
         const len = Math.hypot(inp.forward, inp.right), nrm = len > 1 ? 1 / len : 1;
         this.heading -= inp.yaw * 2.0 * h;
         _q2.setFromEuler(_e.set(-inp.forward * nrm * this.maxTilt, this.heading, -inp.right * nrm * this.maxTilt));
-        // erreur d'orientation dans le repère du drone → vitesse angulaire visée
         _q.copy(this.q).invert().multiply(_q2);
         if (_q.w < 0) { _q.x = -_q.x; _q.y = -_q.y; _q.z = -_q.z; _q.w = -_q.w; }
         const sinHalf = Math.hypot(_q.x, _q.y, _q.z);
         const ang = 2 * Math.atan2(sinHalf, _q.w);
-        if (sinHalf > 1e-6) wT.set(_q.x, _q.y, _q.z).multiplyScalar((ang / sinHalf) * ANGLE_KP); else wT.set(0, 0, 0);
+        if (sinHalf > 1e-6) wT.set(_q.x, _q.y, _q.z).multiplyScalar((ang / sinHalf) * c.kp); else wT.set(0, 0, 0);
         if (wT.length() > 9) wT.setLength(9);
-        // vitesse verticale visée (descente freinée près du sol), poussée compensant l'inclinaison
-        let vzT = inp.up >= 0 ? inp.up * CLIMB : inp.up * DESCENT;
+        let vzT = inp.up >= 0 ? inp.up * c.climb : inp.up * c.descent;
         vzT = Math.max(vzT, -(1.2 + Math.max(0, alt - 0.5) * 1.1));
         const az = G + 3.5 * (vzT - this.vel.y);
-        tCmd = clamp((MASS * az) / Math.max(0.35, up.y), 0, TMAX * this.thrustK);
+        tCmd = clamp((c.mass * az) / Math.max(0.35, up.y), 0, this.tmax * this.thrustK);
       } else {
-        // ACRO : les manches commandent les vitesses de rotation, les gaz sont directs
         wT.set(-inp.forward * ACRO_RATE, -inp.yaw * ACRO_YAW, -inp.right * ACRO_RATE);
-        tCmd = this.acroThrottle(inp.up) * TMAX * this.thrustK;
+        tCmd = this.acroThrottle(inp.up) * this.tmax * this.thrustK;
       }
-      // turbulences et souffle des hélices : petites perturbations de l'assiette
-      // un drone touché vibre et tire d'un côté (hélice ébréchée, moteur affaibli)
-      const t = this.time, gust = (0.6 + this.vel.length() * 0.05) * (1 + this.shake * 3);
+      const t = this.time, gust = (0.6 + this.vel.length() * 0.05) * (1 + this.shake * 3) * (c.mass > 5 ? 0.5 : 1);
       this.w.x += (Math.sin(t * 11.3) + Math.sin(t * 17.9 + 1.3)) * gust * h + this.bias.x * h;
       this.w.y += this.bias.y * h;
       this.w.z += (Math.sin(t * 13.7 + 2.1) + Math.sin(t * 7.1)) * gust * h + this.bias.z * h;
     } else {
-      // chute libre : plus de contrôle, la rotation continue (légèrement amortie par l'air)
       wT.copy(this.w).multiplyScalar(0.995);
     }
 
-    // contrôleur de vitesse angulaire (accélération limitée)
     _a.subVectors(wT, this.w).divideScalar(RATE_TAU);
-    if (_a.length() > MAX_ANG_ACC) _a.setLength(MAX_ANG_ACC);
+    if (_a.length() > c.angAcc) _a.setLength(c.angAcc);
     this.w.addScaledVector(_a, h);
-    // intégration de l'orientation (rotation dans le repère du drone)
     const wl = this.w.length();
     if (wl > 1e-6) this.q.multiply(_q.setFromAxisAngle(_a.copy(this.w).divideScalar(wl), wl * h)).normalize();
 
-    // moteurs : la poussée suit la commande avec un léger retard
     this.thrust += (tCmd - this.thrust) * (1 - Math.exp(-h / MOTOR_TAU));
-    // effet de sol : un peu plus de portance tout près du sol
     const ge = alt < 1.2 ? 1 + 0.12 * (1 - alt / 1.2) : 1;
 
-    // forces : poussée selon l'axe du drone, gravité, traînée par rapport à l'air (vent en rafales)
     up.set(0, 1, 0).applyQuaternion(this.q);
     const gustK = 1 + 0.45 * Math.sin(this.time * 0.37) * Math.sin(this.time * 1.13 + 0.5);
-    _a.copy(this.vel).addScaledVector(WIND, -gustK); // vitesse par rapport à l'air
+    _a.copy(this.vel).addScaledVector(WIND, -gustK);
     const air = _a.length();
-    const acc = up.multiplyScalar((this.thrust * ge) / MASS);
+    const acc = up.multiplyScalar((this.thrust * ge) / c.mass);
     acc.y -= G;
-    acc.addScaledVector(_a, -(DRAG_LIN + DRAG_QUAD * air));
+    acc.addScaledVector(_a, -(DRAG_LIN + c.dragQ * air));
     this.vel.addScaledVector(acc, h);
   }
 
-  // obstacle : objet percuté (collisions.js), pour placer la trace d'impact
+  // weapon : munition qui explose (drone kamikaze), null pour un largueur qui s'écrase
   crash(water, obstacle = null) {
     const pos = this.pos.clone();
     this.destroy();
-    return { type: 'crash', water, pos, obstacle, shot: this.shotDown };
+    return { type: 'crash', water, pos, obstacle, shot: this.shotDown, weapon: this.kamikaze ? this.cfg.weapon : null };
   }
 
-  // mise à feu volontaire de la charge (drone kamikaze)
   detonate() {
-    if (this.state !== 'flying' && this.state !== 'falling') return null;
+    if (!this.kamikaze || (this.state !== 'flying' && this.state !== 'falling')) return null;
     return this.crash(false);
   }
 
+  // hélices : pales nettes à bas régime, disque flou quand elles tournent vite
   spinProps(dt, speed) {
-    this.props.forEach((p, i) => { p.rotation.y += speed * dt * (i % 3 === 0 ? 1 : -1); });
+    const blur = Math.min(1, Math.max(0, (speed - 25) / 45));
+    this.props.forEach((p, i) => {
+      const u = p.userData;
+      (u.blades ?? p).rotation.y += speed * dt * (i % 2 === 0 ? 1 : -1);
+      if (u.disc) {
+        u.disc.material.opacity = 0.04 + blur * 0.16;
+        u.blades.visible = blur < 0.85;
+      }
+    });
   }
 
   syncMesh() {

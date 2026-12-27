@@ -14,7 +14,8 @@ import { Forest } from './trees.js';
 import { Colliders } from './collisions.js';
 import { buildBase } from './base.js';
 import { instanced } from './models.js';
-import { BASE } from './terrain.js';
+import { BASE, OLD_BASE } from './terrain.js';
+import { baseInfo } from './base.js';
 
 // Indices des matériaux texturés (voir PROP_LAYERS dans assets.js)
 const T = { plaster: 0, brick: 1, sheet: 2, concrete: 3, wood: 4, olive: 5, rust: 6, bark: 7, iron: 8, none: NO_TEXTURE };
@@ -96,12 +97,13 @@ const trees = []; // {x, y, z, s, kind, state}
 function addTree(x, z, s, kind = 'field') {
   if (Math.abs(x) > 1350 || Math.abs(z) > 1350) return;
   if (riverDist(x, z) < 20) return;
-  if (Math.hypot(x - BASE.x, z - BASE.z) < BASE.radius + 4) return; // base dégagée
+  if (Math.hypot(x - OLD_BASE.x, z - OLD_BASE.z) < OLD_BASE.radius + 4) return; // (ancienne base : garde les tirages)
   const y = getHeight(x, z);
   if (y < WATER_Y + 0.4) return;
   const inner = Math.abs(x) < 780 && Math.abs(z) < 780;
   const fd = frontDensity(x, z) * (inner ? 1 : 0.6);
   const r = rand();
+  if (Math.hypot(x - BASE.x, z - BASE.z) < 9) return; // fosse et abri dégagés
   const state = r < fd * 0.75 ? 'broken' : r < fd * 0.95 ? 'dead' : 'ok';
   trees.push({ x, y, z, s, kind, state });
 }
@@ -193,7 +195,57 @@ function windows(B, F, w, d, fl, color) {
   for (const sx of [-1, 1]) B.box(F, 0.12, 1.15, 1.0, sx * (w / 2 + 0.02), fl + 1.55, 0, color);
 }
 
+// Maisons : modèles 3D (models.houses) dessinés en instances. La maison procédurale est encore construite
+// « à blanc » pour consommer les mêmes tirages aléatoires (le reste du monde ne change pas).
+let houseModels = null;
+const housePlaced = new Map(); // gabarit → matrices
 function house(B, x, z, rot, state) {
+  if (!houseModels) return houseProc(B, x, z, rot, state);
+  const dummy = new Builder();
+  const r = houseProc(dummy, x, z, rot, state, false);
+  const kind = state === 'intact' ? 'intact' : state === 'burnt' ? 'damaged' : 'ruin';
+  const list = houseModels[kind];
+  const hv = hash2(x * 0.37, z * 0.37);
+  const tpl = list[Math.floor(hv * list.length) % list.length];
+  const yaw = rot + (hash2(z, x) < 0.5 ? 0 : Math.PI);
+  const { x: L, y: H, z: D } = tpl.size;
+  // sol : plus haut point sous l'emprise ; soubassement en béton jusqu'au plus bas (pente)
+  const c = Math.cos(rot), s = Math.sin(rot);
+  let g0 = Infinity, g1 = -Infinity;
+  for (const [lx, lz] of [[-L / 2, -D / 2], [L / 2, -D / 2], [-L / 2, D / 2], [L / 2, D / 2], [0, 0]]) {
+    const h = getHeight(x + lx * c + lz * s, z - lx * s + lz * c);
+    g0 = Math.min(g0, h); g1 = Math.max(g1, h);
+  }
+  let base = g0 - 0.05;
+  if (kind !== 'ruin') {
+    base = g1 + 0.05;
+    const fh = base - (g0 - 0.6);
+    B.use(T.concrete).box(frame(x, 0, z, rot), L * 0.96, fh, D * 0.96, 0, g0 - 0.6 + fh / 2, 0, 0x77746d);
+  }
+  const m = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, base, z);
+  if (!housePlaced.has(tpl)) housePlaced.set(tpl, []);
+  housePlaced.get(tpl).push(m);
+  colliders.box(x, z, rot, L / 2, D / 2, g0 - 1, base + H * (kind === 'ruin' ? 0.6 : 0.95));
+  return { fl: base, wh: Math.min(3, H * 0.5) };
+}
+
+function buildHouseInstances(scene) {
+  const meshes = [];
+  for (const [tpl, mats] of housePlaced) {
+    tpl.object.traverse((o) => {
+      if (!o.isMesh) return;
+      const im = new THREE.InstancedMesh(o.geometry, o.material, mats.length);
+      mats.forEach((m, i) => im.setMatrixAt(i, m));
+      im.castShadow = im.receiveShadow = true;
+      im.computeBoundingSphere();
+      scene.add(im);
+      meshes.push(im);
+    });
+  }
+  return meshes;
+}
+
+function houseProc(B, x, z, rot, state, collide = true) {
   const w = range(7, 10), d = range(6, 7.6), wh = range(2.6, 3.1), rh = range(1.8, 2.7);
   const c = Math.cos(rot), s = Math.sin(rot);
   let g0 = Infinity, g1 = -Infinity;
@@ -248,7 +300,7 @@ function house(B, x, z, rot, state) {
     B.use(T.sheet).box(F, w * 0.5, 0.08, d * 0.4, range(-2, 2), fl + 0.7, range(-2, 2), roof, 0.3, rand() * 6, 0.2); // tôle de toit
   }
   const top = state === 'intact' ? fl + wh + rh : state === 'burnt' ? fl + wh + rh * 0.6 : fl + 1.6;
-  colliders.box(x, z, rot, w / 2 + 0.3, d / 2 + 0.3, g0 - 1, top);
+  if (collide) colliders.box(x, z, rot, w / 2 + 0.3, d / 2 + 0.3, g0 - 1, top);
   return { fl, wh };
 }
 
@@ -561,7 +613,10 @@ export function buildProps(scene, textures, foliage, models) {
   const marks = [];
   colliders = new Colliders();
   const B = new Builder();
+  houseModels = models.houses ?? null;
+  housePlaced.clear();
   buildVillages(B, burning, marks);
+  const houseMeshes = buildHouseInstances(scene);
   buildWrecks(B, burning, marks, scene, models);
   buildPoles(B);
   const bags = [], crates = [], objects = [];
@@ -571,9 +626,11 @@ export function buildProps(scene, textures, foliage, models) {
   const staticMesh = B.build();
   scene.add(staticMesh);
   treeRows();
+  // quelques arbres autour de la base pour la masquer (après les autres : ne change pas les tirages)
+  for (const [x, z, k] of baseInfo.trees ?? []) trees.push({ x, y: getHeight(x, z), z, s: k, kind: 'broad', state: 'ok' });
   buildBrokenTrunks(scene);
   const forest = new Forest(scene, trees.filter((t) => t.state !== 'broken'), foliage, propTextures, colliders);
   buildTeeth(scene);
   buildHedgehogs(scene, models.hedgehog);
-  return { burning, marks, forest, colliders, staticMesh };
+  return { burning, marks, forest, colliders, staticMesh, houseMeshes };
 }

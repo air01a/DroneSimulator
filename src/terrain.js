@@ -30,8 +30,11 @@ export const riverDist = (x, z) => Math.abs(x - riverX(z));
 
 // Ligne de front orientée est-ouest
 export const frontZ = (x) => 30 + 55 * Math.sin(x / 280 + 0.7) + 20 * Math.sin(x / 90);
-// Base de lancement des drones, à l'abri derrière les lignes amies (au sud)
-export const BASE = { x: -380, z: 420, rot: 0.35, radius: 24 };
+// Base de lancement des drones : fosse creusée à côté d'un boyau de communication, ~40 m derrière la
+// tranchée amie (au sud). Le centre tombe sur un sommet de la grille du terrain (pas de 2,5 m).
+export const BASE = { x: -472.5, z: 182.5, rot: 0, radius: 14, pit: 2.6, depth: 1.4 };
+// ancien emplacement : gardé pour que les tirages aléatoires (cratères, arbres) et les cibles ne changent pas
+export const OLD_BASE = { x: -380, z: 420, radius: 24 };
 
 export function frontDensity(x, z) {
   const d = z - frontZ(x);
@@ -199,7 +202,7 @@ function genFeatures() {
     const x = range(-M, M);
     const z = rand() < 0.75 ? frontZ(x) + gauss() * 115 : range(-M, M);
     if (Math.abs(z) > M) continue;
-    if (Math.hypot(x - BASE.x, z - BASE.z) < BASE.radius + 20) continue; // pas de cratère sur la base
+    if (Math.hypot(x - OLD_BASE.x, z - OLD_BASE.z) < OLD_BASE.radius + 20) continue; // (ancienne base)
     const r = 2.2 + Math.pow(rand(), 3) * 7.5;
     craters.push({ x, z, r, depth: r * 0.38 });
   }
@@ -244,6 +247,18 @@ function genFeatures() {
       if (pts.length > 2) trenchLines.push(pts);
     }
   }
+
+  // Base : pas de cratère dessus, et une sape qui relie la fosse au boyau voisin (à l'ouest)
+  for (let k = craters.length - 1; k >= 0; k--) {
+    const c = craters[k];
+    if (Math.hypot(c.x - BASE.x, c.z - BASE.z) < BASE.radius + c.r * 2.6 + 4) craters.splice(k, 1);
+  }
+  let best = null, bd = 1e9;
+  for (const line of trenchLines) for (const [x, z] of line) {
+    const d = Math.hypot(x - BASE.x, z - BASE.z);
+    if (d < bd && x < BASE.x) { bd = d; best = [x, z]; }
+  }
+  if (best && bd < 40) trenchLines.push([best, [best[0] + 2, BASE.z], [BASE.x - BASE.pit - 1, BASE.z]]);
 }
 
 // ---------------------------------------------------------------- Construction
@@ -382,6 +397,22 @@ export function buildTerrain(scene, groundMat) {
     colors[o + 2] += (c.b - colors[o + 2]) * t;
   };
 
+  // 1b. Base : terrain aplani autour de la fosse (avant les tranchées, qui restent creusées)
+  const baseLevel = baseHeight(BASE.x, BASE.z) + detailHeight(BASE.x, BASE.z);
+  {
+    const R = BASE.radius;
+    const [i0, i1] = cellRange(BASE.x - R, BASE.x + R);
+    const [j0, j1] = cellRange(BASE.z - R, BASE.z + R);
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const d = Math.hypot(-HALF + i * CELL - BASE.x, -HALF + j * CELL - BASE.z);
+        if (d > R) continue;
+        const idx = j * W + i;
+        heights[idx] += (baseLevel - heights[idx]) * (1 - smoothstep(R * 0.5, R, d));
+      }
+    }
+  }
+
   // 2. Tranchées : champ de distance puis creusement + parapets
   const tdist = new Float32Array(W * W).fill(1e9);
   for (const line of trenchLines) {
@@ -426,19 +457,18 @@ export function buildTerrain(scene, groundMat) {
     }
   }
 
-  // 3b. Base : terrain aplani et sol tassé autour de la plateforme
-  const baseLevel = baseHeight(BASE.x, BASE.z);
+  // 3b. Base : fosse de décollage au fond plat, creusée dans le terrain aplani
   {
-    const R = BASE.radius;
+    const P = BASE.pit, R = P + 2.2;
     const [i0, i1] = cellRange(BASE.x - R, BASE.x + R);
     const [j0, j1] = cellRange(BASE.z - R, BASE.z + R);
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
-        const d = Math.hypot(-HALF + i * CELL - BASE.x, -HALF + j * CELL - BASE.z);
-        if (d > R) continue;
+        const d = Math.max(Math.abs(-HALF + i * CELL - BASE.x), Math.abs(-HALF + j * CELL - BASE.z));
         const idx = j * W + i;
-        heights[idx] += (baseLevel - heights[idx]) * (1 - smoothstep(R * 0.6, R, d));
-        setCol(idx, 'spoil', (1 - smoothstep(4, R * 0.7, d)) * 0.55);
+        const floor = baseLevel - BASE.depth;
+        heights[idx] = Math.min(heights[idx], floor + BASE.depth * smoothstep(P, R, d));
+        if (d < R) setCol(idx, 'trench', 1 - smoothstep(P, R, d));
       }
     }
   }

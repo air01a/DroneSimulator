@@ -1,5 +1,6 @@
-// Base de lancement des drones : plateforme de décollage, abri en sacs de sable sous filet
-// de camouflage, mât d'antenne de la liaison vidéo, caisses, groupe électrogène, véhicule.
+// Base de lancement des drones, dissimulée à côté d'un boyau, juste derrière la tranchée amie :
+// fosse de décollage revêtue de planches, parapet de sacs de sable, abri enterré de l'équipe sous filet
+// de camouflage, mât d'antenne bas camouflé, caisses de munitions, véhicule caché plus en arrière.
 import * as THREE from 'three';
 import { BASE, getHeight } from './terrain.js';
 import { hash2 } from './rng.js';
@@ -57,7 +58,7 @@ function makeNetTexture() {
   return tex;
 }
 
-function camoNet(F, cx, cz, W, D) {
+export function camoNet(F, cx, cz, W, D, top = 2.6) {
   netTexture ??= makeNetTexture();
   const skirt = 1.4; // retombée au-delà des perches (m)
   const geo = new THREE.PlaneGeometry(W + skirt * 2, D + skirt * 2, 36, 30).rotateX(-Math.PI / 2);
@@ -66,12 +67,12 @@ function camoNet(F, cx, cz, W, D) {
     const x = p.getX(i), z = p.getZ(i);
     const u = x / W + 0.5, v = z / D + 0.5; // 0..1 entre les perches
     const cu = Math.min(1, Math.max(0, u)), cv = Math.min(1, Math.max(0, v));
-    let h = 2.6 - 0.32 * (Math.sin(Math.PI * cu) + Math.sin(Math.PI * cv)); // affaissement entre perches
+    let h = top - 0.32 * (Math.sin(Math.PI * cu) + Math.sin(Math.PI * cv)); // affaissement entre perches
     h += 0.55 * Math.exp(-((x * x) / 4 + (z * z) / 3));                     // perche centrale
     const out = Math.max(Math.max(0, -u, u - 1) * W, Math.max(0, -v, v - 1) * D); // distance hors du cadre
     h -= out * 1.1 + out * out * 0.25;                                          // la jupe retombe
     h += Math.sin(x * 2.1 + z * 0.7) * 0.04 + Math.sin(z * 2.7 - x * 1.3) * 0.035;
-    p.setY(i, Math.max(0.15, h));
+    p.setY(i, Math.max(0.12, h));
     uv.setXY(i, x / 3.2, z / 3.2);
   }
   geo.computeVertexNormals();
@@ -87,116 +88,137 @@ function camoNet(F, cx, cz, W, D) {
 
 // bags, crates : listes de matrices remplies ici, dessinées en instances des modèles 3D (voir models.js)
 export function buildBase(B, { frame, T, colliders, truck, bags, crates, objects }) {
-  const { x: bx, z: bz, rot } = BASE;
+  const { x: bx, z: bz, rot, pit: P, depth } = BASE;
   const c = Math.cos(rot), s = Math.sin(rot);
   const toWorld = (lx, lz) => [bx + lx * c + lz * s, bz - lx * s + lz * c];
-  const g = getHeight(bx, bz);
+  const g = BASE.y;          // niveau du sol autour de la fosse
+  const f = g - depth;       // fond de la fosse
   const F = frame(bx, g, bz, rot);
+  const EARTH = 0x3d3a2a, PLANK = 0x6e5f4a;
 
-  // --- Plateforme : palettes et plateau de planches
+  // --- Plateforme au fond de la fosse : palettes et plateau de planches
   B.use(T.wood);
-  for (const [px, pz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) B.box(F, 1.15, 0.14, 1.15, px, 0.1, pz, 0x8a7a62);
-  B.box(F, 2.6, 0.12, 2.6, 0, 0.36, 0, 0x9a8a70);
+  for (const [px, pz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) B.box(F, 1.15, 0.14, 1.15, px, -depth + 0.1, pz, 0x7a6a52);
+  B.box(F, 2.6, 0.12, 2.6, 0, -depth + 0.36, 0, 0x8a7a60);
   B.use(T.none);
-  B.box(F, 0.9, 0.01, 0.12, 0, 0.425, 0, 0xd8d0b8); // marquage en croix
-  B.box(F, 0.12, 0.01, 0.9, 0, 0.425, 0, 0xd8d0b8);
-  colliders.platform(bx, bz, rot, 1.3, 1.3, g + PAD_TOP_OFFSET);
-  baseInfo.pad.set(bx, g + PAD_TOP_OFFSET, bz);
-  // le drone part face au nord (vers le front)
-  baseInfo.yaw = 0;
+  B.box(F, 0.9, 0.01, 0.12, 0, -depth + 0.425, 0, 0xb8b09a); // marquage en croix (discret)
+  B.box(F, 0.12, 0.01, 0.9, 0, -depth + 0.425, 0, 0xb8b09a);
+  colliders.platform(bx, bz, rot, 1.3, 1.3, f + PAD_TOP_OFFSET);
+  baseInfo.pad.set(bx, f + PAD_TOP_OFFSET, bz);
+  baseInfo.yaw = 0; // le drone part face au nord (vers le front)
 
-  // --- Muret de sacs de sable en U autour de la plateforme (ouvert vers le nord)
+  // --- Parois de la fosse : planches et piquets, terre tassée derrière (masque la pente du terrain)
+  const W = P + 0.1;
+  // panneau de planches de longueur L centré en (lx, lz), tourné de ry
+  const side = (lx, lz, ry, L) => {
+    B.use(T.wood);
+    for (let k = 0; k < 6; k++) B.box(F, L, 0.24, 0.06, lx, -depth + 0.14 + k * 0.25, lz, k % 2 ? PLANK : 0x625440, 0, ry, 0);
+    for (const t of [-0.45, 0.45]) B.cyl(F, 0.06, depth + 0.4, lx + Math.cos(ry) * t * L, -depth / 2 + 0.15, lz - Math.sin(ry) * t * L, 0x4f4234);
+  };
+  const G = 1.4; // demi-largeur du passage vers la sape (côté ouest)
+  side(0, -W, 0, 2 * W); side(0, W, 0, 2 * W); side(W, 0, Math.PI / 2, 2 * W);
+  side(-W, -(G + W) / 2, Math.PI / 2, W - G); side(-W, (G + W) / 2, Math.PI / 2, W - G);
+  B.use(T.none);
+  // plateaux de terre autour de la fosse, au niveau du sol
+  const slab = (lx, lz, sx, sz) => {
+    B.box(F, sx, 1.6, sz, lx, -1.0, lz, EARTH); // dessus 20 cm sous le sol : l'herbe du terrain mord sur les bords
+    const [wx, wz] = toWorld(lx, lz);
+    colliders.box(wx, wz, rot, sx / 2, sz / 2, g - 2, g - 0.18);
+  };
+  const O = 2.3; // largeur des plateaux (jusqu'à P + 2,2 où le terrain reprend)
+  slab(0, -(W + O / 2), 2 * (W + O), O);
+  slab(0, W + O / 2, 2 * (W + O), O);
+  slab(W + O / 2, 0, O, 2 * W);
+  slab(-(W + O / 2), -(G + W) / 2, O, W - G); // côté ouest : ouvert sur la sape
+  slab(-(W + O / 2), (G + W) / 2, O, W - G);
+
+  // --- Parapet de sacs de sable sur le bord nord (côté ennemi) et en retour sur les côtés
   let nb = 0;
-  const sandbag = (lx, lz, ry, row) => {
+  const sandbag = (lx, ly, lz, ry, row) => {
     const h1 = hash2(nb, 11), h2 = hash2(nb++, 23);
     const k = 0.92 + h1 * 0.16;
-    place(bags, F, lx, row * 0.14, lz, k, 0.9 + h2 * 0.2, k, (h2 - 0.5) * 0.08, ry + (row % 2) * 0.05 + (h1 - 0.5) * 0.25 + (h2 > 0.5 ? Math.PI : 0), (h1 - 0.5) * 0.06);
+    place(bags, F, lx, ly + row * 0.14, lz, k, 0.9 + h2 * 0.2, k, (h2 - 0.5) * 0.08, ry + (row % 2) * 0.05 + (h1 - 0.5) * 0.25 + (h2 > 0.5 ? Math.PI : 0), (h1 - 0.5) * 0.06);
   };
-  const wall = (x0, z0, x1, z1, rows) => {
+  const wall = (x0, z0, x1, z1, rows, y0 = 0, collide = true) => {
     const len = Math.hypot(x1 - x0, z1 - z0);
-    const n = Math.max(1, Math.round(len / 0.58)); // sacs un peu serrés
+    const n = Math.max(1, Math.round(len / 0.58));
     const ry = -Math.atan2(z1 - z0, x1 - x0);
     for (let r = 0; r < rows; r++) {
       for (let k = 0; k < n; k++) {
         const t = (k + 0.5 + (r % 2) * 0.5) / n;
         if (t > 1) continue;
-        sandbag(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t, ry, r);
+        sandbag(x0 + (x1 - x0) * t, y0, z0 + (z1 - z0) * t, ry, r);
       }
     }
+    if (!collide) return;
     const [wx, wz] = toWorld((x0 + x1) / 2, (z0 + z1) / 2);
-    colliders.box(wx, wz, rot + ry, len / 2, 0.25, g - 1, g + rows * 0.15 + 0.1);
+    colliders.box(wx, wz, rot + ry, len / 2, 0.25, g + y0 - 1, g + y0 + rows * 0.15 + 0.1);
   };
-  wall(-3, 3, 3, 3, 5);
-  wall(-3, -1.5, -3, 3, 5);
-  wall(3, -1.5, 3, 3, 5);
+  wall(-W - 0.4, -W - 0.45, W + 0.4, -W - 0.45, 3);
+  wall(W + 0.45, -W - 0.4, W + 0.45, 0.5, 2);
+  wall(-W - 0.45, -W - 0.4, -W - 0.45, -1.2, 2);
 
-  // --- Abri enterré : sacs de sable, toit de rondins, filet de camouflage
-  const ax = -8, az = 4;
-  wall(ax - 3, az - 2, ax + 3, az - 2, 6);
-  wall(ax - 3, az + 2, ax + 3, az + 2, 6);
-  wall(ax + 3, az - 2, ax + 3, az + 2, 6);
+  // --- Abri enterré de l'équipe (au sud-ouest) : toit de rondins à ras du sol couvert de terre,
+  // entrée côté sape, filet de camouflage bas au-dessus
+  const ax = -6.5, az = 4.2;
   B.use(T.wood);
-  for (let k = 0; k < 9; k++) B.cyl(F, 0.13, 6.6, ax - 3 + k * 0.7 + 0.2, 1.0, az, 0x5a4b3a, Math.PI / 2, 0, 0);
+  for (let k = 0; k < 7; k++) B.cyl(F, 0.14, 4.4, ax - 2.1 + k * 0.7, 0.12, az, 0x4f4234, Math.PI / 2, 0, 0);
   B.use(T.none);
-  B.box(F, 1.2, 1.6, 0.1, ax - 3.05, 0.8, az, 0x161616); // entrée sombre
-  // filet tendu sur perches, au-dessus de l'abri et du coin matériel
-  B.use(T.wood);
-  B.cyl(F, 0.05, 2.5, ax, 1.25, az, 0x4f4234); // perche centrale (traverse le toit de l'abri)
-  for (const [px, pz] of [[ax - 5, az - 4], [ax + 5, az - 4], [ax - 5, az + 4], [ax + 5, az + 4]]) {
-    B.cyl(F, 0.05, 2.6, px, 1.3, pz, 0x4f4234);
-    const [wx, wz] = toWorld(px, pz);
-    colliders.cylinder(wx, wz, 0.15, g - 1, g + 2.7);
-  }
-  objects.push(camoNet(F, ax, az, 10, 8));
+  B.box(F, 5.0, 0.35, 4.8, ax, 0.32, az, EARTH);       // couche de terre sur les rondins
+  B.box(F, 4.0, 0.2, 3.8, ax, 0.55, az, 0x564733);
+  B.box(F, 1.0, 1.6, 0.1, ax + 0.6, -0.8, az - 2.45, 0x141414); // entrée sombre, dans la paroi de la sape
   {
     const [wx, wz] = toWorld(ax, az);
-    colliders.box(wx, wz, rot, 5.2, 4.2, g + 1.0, g + 2.7);
-    colliders.box(wx, wz, rot, 3.2, 2.2, g - 1, g + 1.2);
+    colliders.box(wx, wz, rot, 2.5, 2.4, g - 2, g + 0.7);
+  }
+  // filet tendu bas sur des piquets, qui couvre l'abri et le coin matériel
+  B.use(T.wood);
+  for (const [px, pz] of [[ax - 3.8, az - 2.8], [ax + 3.8, az - 2.8], [ax - 3.8, az + 3.2], [ax + 3.8, az + 3.2]]) {
+    B.cyl(F, 0.05, 1.8, px, 0.9, pz, 0x4f4234);
+    const [wx, wz] = toWorld(px, pz);
+    colliders.cylinder(wx, wz, 0.15, g - 1, g + 1.8);
+  }
+  objects.push(camoNet(F, ax, az + 0.2, 7.6, 6, 1.75));
+  {
+    const [wx, wz] = toWorld(ax, az + 0.2);
+    colliders.box(wx, wz, rot, 4.4, 3.6, g + 0.8, g + 2.3);
   }
 
-  // --- Caisses, batteries, groupe électrogène, table de pilotage
-  // caisses de munitions (modèle de 0,95 m de long) : [x, z, rotation, étage]
-  const crateList = [[-5.5, -1.6, 0, 0], [-5.5, -1.1, 0.04, 0], [-5.5, -0.6, -0.03, 0], [-5.5, -1.35, 0.1, 1], [-5.45, -0.85, -0.06, 1],
-    [-6.7, -1.1, 1.57, 0], [-7.2, -1.15, 1.62, 0], [-6.95, -1.1, 1.5, 1], [3.9, -2.2, 0.5, 0]];
-  for (const [lx, lz, ry, lvl] of crateList) {
-    place(crates, F, lx, lvl * CRATE_H, lz, 1, 1, 1, 0, ry, 0);
+  // --- Caisses de munitions : au fond de la fosse (côté est) et sous le filet
+  const crateList = [[2.05, -1.4, 1.57, 0, -depth], [2.05, -0.45, 1.6, 0, -depth], [2.05, -0.95, 1.54, 1, -depth],
+    [-10.0, 2.4, 0.05, 0, 0.0], [-10.0, 2.9, -0.04, 0, 0.0], [-9.95, 2.65, 0.08, 1, 0.0], [-3.2, 7.2, 1.5, 0, 0.0]];
+  for (const [lx, lz, ry, lvl, y0] of crateList) {
+    place(crates, F, lx, y0 + lvl * CRATE_H, lz, 1, 1, 1, 0, ry, 0);
     const [wx, wz] = toWorld(lx, lz);
-    colliders.box(wx, wz, rot + ry, 0.5, 0.22, g - 1, g + (lvl + 1) * CRATE_H);
+    colliders.box(wx, wz, rot + ry, 0.5, 0.22, g + y0 - 1, g + y0 + (lvl + 1) * CRATE_H);
   }
   B.use(T.rust);
-  B.box(F, 1.3, 0.8, 0.8, -10.5, 0.4, -1.2, 0x7a3b2a); // groupe électrogène
-  B.cyl(F, 0.1, 0.4, -10.0, 0.95, -1.2, 0x222222);
-  B.use(T.wood);
-  B.box(F, 1.6, 0.06, 0.8, -6.5, 0.9, 4.2, 0x7a6a52); // table sous le filet
-  for (const [lx, lz] of [[-7.2, 3.9], [-5.8, 3.9], [-7.2, 4.5], [-5.8, 4.5]]) B.box(F, 0.06, 0.88, 0.06, lx, 0.44, lz, 0x5a4b3a);
+  B.box(F, 1.1, 0.7, 0.7, -10.0, 0.35, 5.6, 0x4a3b2a); // groupe électrogène, sous le filet
   B.use(T.none);
-  B.box(F, 0.42, 0.03, 0.3, -6.6, 0.95, 4.2, 0x202326); // écrans / radiocommande
-  B.box(F, 0.42, 0.28, 0.03, -6.6, 1.1, 4.06, 0x15181b, -0.2, 0, 0);
-  {
-    const [wx, wz] = toWorld(-10.5, -1.2);
-    colliders.box(wx, wz, rot, 0.7, 0.45, g - 1, g + 1.2);
-  }
+  B.box(F, 0.42, 0.28, 0.03, -9.95, CRATE_H * 2 + 0.16, 2.65, 0x15181b, -0.2, 0, 0); // écran de contrôle
 
-  // --- Mât d'antenne (origine de la liaison vidéo)
-  const mx = 6, mz = 5;
+  // --- Mât d'antenne bas, enveloppé de lambeaux de filet, au pied de la haie
+  const mx = 7.5, mz = 6.5;
   B.use(T.olive);
-  B.cyl(F, 0.06, 9, mx, 4.5, mz, 0x50553e);
-  B.box(F, 0.9, 0.05, 0.05, mx, 8.6, mz, 0x30332a);
+  B.cyl(F, 0.05, 5.4, mx, 2.7, mz, 0x50553e);
+  B.box(F, 0.7, 0.05, 0.05, mx, 5.2, mz, 0x30332a);
   B.use(T.none);
-  B.box(F, 0.35, 0.5, 0.06, mx + 0.4, 8.9, mz, 0xd0d0c8, 0, 0.4, 0); // antennes panneau
-  B.box(F, 0.35, 0.5, 0.06, mx - 0.4, 8.9, mz, 0xd0d0c8, 0, -0.4, 0);
-  B.cyl(F, 0.02, 1.0, mx, 9.5, mz, 0x111111);
-  for (const a of [0, 2.1, 4.2]) { // haubans
-    const hx = Math.cos(a) * 3.5, hz = Math.sin(a) * 3.5;
-    const len = Math.hypot(3.5, 7);
-    B.cyl(F, 0.01, len, mx + hx / 2, 3.5, mz + hz / 2, 0x222222, 0, -a, Math.atan2(3.5, 7));
+  B.box(F, 0.3, 0.42, 0.05, mx + 0.32, 5.45, mz, 0x5a5e48, 0, 0.4, 0); // antennes panneau peintes
+  B.box(F, 0.3, 0.42, 0.05, mx - 0.32, 5.45, mz, 0x5a5e48, 0, -0.4, 0);
+  B.cyl(F, 0.02, 0.8, mx, 5.9, mz, 0x111111);
+  for (let k = 0; k < 6; k++) { // lambeaux de filet le long du mât
+    const a = k * 2.4;
+    B.box(F, 0.28, 0.45, 0.03, mx + Math.cos(a) * 0.07, 0.8 + k * 0.7, mz + Math.sin(a) * 0.07, k % 2 ? 0x454a30 : 0x55573a, 0.15, a, 0.1);
   }
   const [awx, awz] = toWorld(mx, mz);
-  colliders.cylinder(awx, awz, 0.2, g - 1, g + 10);
-  baseInfo.antenna.set(awx, g + 9.3, awz);
+  colliders.cylinder(awx, awz, 0.2, g - 1, g + 6);
+  baseInfo.antenna.set(awx, g + 5.6, awz);
 
-  // --- Véhicule de l'équipe, garé sous les arbres
-  const [tx, tz] = toWorld(-14, -7);
-  truck(B, tx, tz, rot + 0.3, false);
-  colliders.box(tx, tz, rot + 0.3, 3.9, 1.4, g - 1, g + 3.2);
+  // --- Véhicule de l'équipe, caché sous un filet le long du boyau, 45 m en arrière
+  const [tx, tz] = toWorld(-6, 45);
+  truck(B, tx, tz, rot + Math.PI / 2 + 0.1, false);
+  colliders.box(tx, tz, rot + Math.PI / 2 + 0.1, 3.9, 1.4, getHeight(tx, tz) - 1, getHeight(tx, tz) + 3.2);
+  objects.push(camoNet(frame(tx, getHeight(tx, tz), tz, rot + 0.1), 0, 0, 3.4, 7.6, 3.4));
+  baseInfo.trees = [[-2, 10, 1.1], [3.5, 11.5, 0.9], [9.5, 9, 1.0], [10.5, 3.5, 0.85], [-12, 9, 1.05], [-14, 2, 0.95],
+    [-9, 42, 1.1], [-3, 49, 1.0], [-10, 50, 0.9]].map(([lx, lz, k]) => [...toWorld(lx, lz), k]);
 }

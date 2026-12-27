@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { mulberry32 } from './rng.js';
 import {
-  getHeight, frontZ, riverDist, villageFactor, fromUV, uLines, vLines, roadsU, roadsV, trenchLines, WATER_Y, BASE,
+  getHeight, frontZ, riverDist, villageFactor, fromUV, uLines, vLines, roadsU, roadsV, trenchLines, WATER_Y, OLD_BASE,
 } from './terrain.js';
 import { VEHICLE_SIZE } from './props.js';
 import { Gunfire } from './gunfire.js';
@@ -13,7 +13,7 @@ const R = mulberry32(4242); // générateur propre : n'altère pas le reste du m
 const rr = (a, b) => a + (b - a) * R();
 const enemyDepth = (x, z) => frontZ(x) - z; // > 0 : côté ennemi
 
-export const BLAST = { vehicle: 2.2, soldier: 7.5 }; // rayons d'effet de la charge du drone (m)
+import { WEAPONS } from './weapons.js';
 // solidité : nombre d'impacts directs de drone (un impact sur le toit / le compartiment moteur compte double)
 export const ARMOR = { tank: 3, apc: 2, truck: 1 };
 
@@ -45,8 +45,9 @@ class Soldiers {
   }
 
   // chaque soldat : clone du modèle animé (squelette propre) et son mélangeur d'animations
-  build(model) {
-    for (const s of this.list) {
+  build(model, list = this.list) {
+    this.model = model;
+    for (const s of list) {
       const o = cloneSkinned(model.object);
       o.traverse((m) => {
         if (!m.isSkinnedMesh) return;
@@ -73,6 +74,22 @@ class Soldiers {
       s.mixer.setTime(s.phase); // désynchronise les soldats
       s.acc = 0;
     }
+  }
+
+  // soldat ajouté en cours de partie (équipage d'un objectif de mission)
+  spawn(x, z, opts = {}) {
+    this.add(x, z, opts);
+    const s = this.list[this.list.length - 1];
+    this.build(this.model, [s]);
+    if (opts.brave !== undefined) s.brave = opts.brave;
+    return s;
+  }
+
+  remove(s) {
+    s.mixer.stopAllAction();
+    this.scene.remove(s.obj);
+    const i = this.list.indexOf(s);
+    if (i >= 0) this.list.splice(i, 1);
   }
 
   setAnim(s, name, fade = 0.3) {
@@ -170,7 +187,7 @@ class Soldiers {
     const vPerp = drone.vel.clone().addScaledVector(u, -drone.vel.dot(u)).length();
     // dispersion : visée + retard sur une cible qui se déplace + recul en rafale
     const sigma = Math.hypot(FIRE.aim, (vPerp / d) * FIRE.lead) * (1 + 0.15 * s.inBurst);
-    const pHit = 1 - Math.exp(-((FIRE.size / d) ** 2) / (2 * sigma * sigma));
+    const pHit = 1 - Math.exp(-(((drone.cfg?.size ?? FIRE.size) / d) ** 2) / (2 * sigma * sigma));
     const hit = R() < pHit;
     const to = drone.pos.clone();
     if (!hit) {
@@ -366,7 +383,7 @@ export class Targets {
 
   // emplacement valable : côté ennemi, à portée de la liaison radio depuis la base
   okSpot(x, z, minDepth = 150) {
-    return Math.hypot(x - BASE.x, z - BASE.z) < 1000 && Math.abs(x) < 700 && Math.abs(z) < 700 && enemyDepth(x, z) > minDepth && riverDist(x, z) > 30
+    return Math.hypot(x - OLD_BASE.x, z - OLD_BASE.z) < 1000 && Math.abs(x) < 700 && Math.abs(z) < 700 && enemyDepth(x, z) > minDepth && riverDist(x, z) > 30
       && villageFactor(x, z) < 0.1 && getHeight(x, z) > WATER_Y + 0.5;
   }
 
@@ -417,7 +434,7 @@ export class Targets {
 
     // 3. Soldats dans la tranchée ennemie : groupes qui patrouillent ou attendent
     const enemyLines = trenchLines.filter((l) => l.length > 4 && enemyDepth(l[0][0], l[0][1]) > 100)
-      .map((l) => l.filter(([x, z]) => Math.hypot(x - BASE.x, z - BASE.z) < 950)) // partie à portée radio
+      .map((l) => l.filter(([x, z]) => Math.hypot(x - OLD_BASE.x, z - OLD_BASE.z) < 950)) // partie à portée radio
       .filter((l) => l.length > 4);
     for (let g = 0; g < 14 && enemyLines.length; g++) {
       const line = enemyLines[Math.floor(R() * enemyLines.length)];
@@ -461,18 +478,19 @@ export class Targets {
     return false;
   }
 
-  // explosion en p : détruit les véhicules et neutralise les soldats à portée. Renvoie le bilan.
-  blast(p, obstacle = null) {
+  // explosion en p (munition w, voir weapons.js) : dégâts aux véhicules, soldats neutralisés. Renvoie le bilan.
+  blast(p, obstacle = null, w = WEAPONS.charge) {
     const res = { vehicles: [], damaged: [], soldiers: 0 };
     for (const v of this.vehicles) {
       if (!v.alive) continue;
       const dist = v.distance(p);
       const contact = (obstacle && obstacle.owner === v) || dist < 0.6;
-      if (!contact && dist >= BLAST.vehicle) continue;
-      // impact direct : 1 (2 sur le toit, blindage le plus mince) ; explosion proche : 0,5 ; un camion ne résiste pas
+      if (!contact && dist >= w.vehicle) continue;
+      // impact direct (plus fort sur le toit, blindage le plus mince), explosion proche ; un camion ne résiste pas
       const top = p.y > v.y + v.size.h * 0.72;
-      let dmg = contact ? (top ? 2 : 1) : 0.5;
-      if (v.type === 'truck') dmg = v.hp;
+      let dmg = contact ? (top ? w.top : w.contact) : w.near;
+      if (v.type === 'truck' && dmg > 0) dmg = v.hp;
+      if (dmg <= 0) continue;
       v.hp -= dmg;
       if (v.hp <= 0.01) {
         this.destroyVehicle(v);
@@ -489,7 +507,7 @@ export class Targets {
     for (const s of this.soldiers.list) {
       if (!s.alive) continue;
       const d = Math.hypot(p.x - s.x, p.y - (getHeight(s.x, s.z) + 1), p.z - s.z);
-      if (d < BLAST.soldier) { this.soldiers.kill(s, p); res.soldiers++; }
+      if (d < w.soldier) { this.soldiers.kill(s, p); res.soldiers++; }
     }
     this.score.vehicles += res.vehicles.length;
     this.score.soldiers += res.soldiers;
@@ -501,8 +519,9 @@ export class Targets {
     const c = new THREE.Vector3(v.x, v.y + v.size.h * 0.6, v.z);
     // les munitions et le carburant prennent feu : seconde explosion, puis incendie durable
     this.pending.push({ t: 0.5 + R() * 0.6, fn: () => {
-      this.effects.explode(c, false, v.type === 'truck' ? 1.6 : 2.4);
-      if (this.fires < 10) { this.effects.addFire({ x: v.x, y: v.y + v.size.h * 0.7, z: v.z, scale: 0.8 }); this.fires++; }
+      // explosion du véhicule, munitions qui détonent, incendie (au-delà de 10 feux : explosion seule)
+      const box = { x: v.x, y: v.y, z: v.z, h: v.size.h, hl: v.size.hl, hw: v.size.hw, rot: v.rot };
+      if (this.fires < 10) { this.effects.vehicleBlast(box, v.type); this.fires++; } else this.effects.explode(c, false, 2.4);
       // soldats tout proches pris dans l'explosion du véhicule
       for (const s of this.soldiers.list) {
         if (s.alive && Math.hypot(s.x - v.x, s.z - v.z) < 9) { this.soldiers.kill(s, c); this.score.soldiers++; }

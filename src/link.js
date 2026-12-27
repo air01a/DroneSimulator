@@ -18,6 +18,7 @@ export class Link {
     this.time = 0;
     this.lost = false;
     this.distance = 0;
+    this.rangeK = 1;         // portée relative selon le type de drone
   }
 
   reset() { this.low = 0; this.lost = false; this.quality = 1; }
@@ -28,7 +29,7 @@ export class Link {
     this.distance = a.distanceTo(pos);
 
     // 1. portée
-    let q = 1 - smoothstep(RANGE_START, RANGE_END, this.distance);
+    let q = 1 - smoothstep(RANGE_START * this.rangeK, RANGE_END * this.rangeK, this.distance);
 
     // 2. visibilité directe : le relief (et les haies, ~6 m) coupe-t-il la ligne antenne → drone ?
     const N = 24;

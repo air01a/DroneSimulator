@@ -48,12 +48,12 @@ export class Gunfire {
     this.nextFlash = 0;
   }
 
-  // un coup de feu de `from` vers `to` ; tracer : balle traçante visible
-  shot(from, to, tracer) {
+  // un coup de feu de `from` vers `to` ; tracer : balle traçante visible ; k : taille de l'éclair (canon : > 1)
+  shot(from, to, tracer, k = 1) {
     const f = this.flashes[this.nextFlash++ % FLASHES];
     f.sp.position.copy(from);
     f.sp.material.rotation = Math.random() * 6.28;
-    const s = 0.35 + Math.random() * 0.25;
+    const s = (0.35 + Math.random() * 0.25) * k;
     f.sp.scale.set(s, s, 1);
     f.sp.visible = true;
     f.t = 0.045;
@@ -62,7 +62,7 @@ export class Gunfire {
     tr.live = true;
     tr.o.copy(from);
     tr.d.subVectors(to, from);
-    tr.range = Math.min(600, tr.d.length() * 2.5); // la balle continue au-delà de la cible
+    tr.range = Math.min(600 * k, tr.d.length() * 2.5); // la balle continue au-delà de la cible
     tr.d.normalize();
     tr.t = 0;
   }

@@ -19,6 +19,10 @@ import { Targets } from './targets.js';
 import { Damage } from './damage.js';
 import { Link } from './link.js';
 import { baseInfo } from './base.js';
+import { Missions } from './missions.js';
+import { WEAPONS } from './weapons.js';
+import { Bombs, predictImpact } from './bombs.js';
+import { DRONE_TYPES, TYPE_ORDER } from './drone.js';
 
 // Occlusion ambiante : on exclut aussi les sprites (fumée) et le ciel du calcul
 // calculée en demi-résolution pour diviser son coût
@@ -161,16 +165,18 @@ async function init() {
   await status('Génération du champ de bataille…');
   const t0 = performance.now();
   buildTerrain(scene, makeGroundMaterial(ground));
-  const { burning, marks, forest, colliders, staticMesh } = buildProps(scene, propTex, foliage, models);
+  const { burning, marks, forest, colliders, staticMesh, houseMeshes } = buildProps(scene, propTex, foliage, models);
   console.log(`Monde généré en ${Math.round(performance.now() - t0)} ms`);
 
   const effects = new Effects(scene, burning, getHeight);
   const grass = new Grass(scene, foliage.grass);
-  const drone = new Drone(scene, models.drone);
+  const drone = new Drone(scene, models);
   drone.spawn(baseInfo.pad, baseInfo.yaw);
   const link = new Link(baseInfo.antenna);
   const targets = new Targets(scene, { colliders, effects, models });
-  const damage = new Damage(scene, [staticMesh]);
+  const damage = new Damage(scene, [staticMesh, ...houseMeshes]);
+  const missions = new Missions(scene, { targets, effects, colliders, models });
+  const bombs = new Bombs(scene);
   const world = {
     surface: (x, z) => colliders.surface(x, z),
     hit: (x, y, z, r) => colliders.hit(x, y, z, r),
@@ -178,7 +184,7 @@ async function init() {
   };
 
   console.log(`Caisse : ${models.crate.height.toFixed(2)} m de haut`);
-  window.game = { drone, scene, renderer, marks, link, colliders, effects, targets, damage }; // accès depuis la console, pour le débogage
+  window.game = { drone, scene, renderer, marks, link, colliders, effects, targets, damage, missions, camera, bombs }; // accès depuis la console, pour le débogage
   const input = new Input(renderer.domElement);
   const hud = new Hud(marks, baseInfo);
 
@@ -198,9 +204,11 @@ async function init() {
   let videoLost = false;  // plus d'image FPV (liaison perdue ou drone détruit)
   let statusHold = '';    // bilan de l'impact, gardé à l'écran
 
-  function respawn() {
+  function respawn(count = true) {
+    if (count) missions.newDrone();
     drone.spawn(baseInfo.pad, baseInfo.yaw);
     link.reset();
+    link.rangeK = drone.cfg.range;
     deadTime = -1;
     videoLost = false;
     camPos.copy(drone.pos).addScaledVector(drone.forward, -4).add(new THREE.Vector3(0, 2, 0));
@@ -208,24 +216,58 @@ async function init() {
   }
 
   const NAMES = { tank: 'char', apc: 'blindé', truck: 'camion' };
-  function onCrash(ev) {
-    effects.explode(ev.pos, ev.water);
-    let res = { vehicles: [], soldiers: 0 };
-    if (!ev.water) {
-      res = targets.blast(ev.pos, ev.obstacle);
+  // explosion d'une munition (charge du drone kamikaze ou grenade larguée) : dégâts, traces, bilan
+  function strike(pos, obstacle, water, w) {
+    effects.explode(pos, water, w.k);
+    let res = { vehicles: [], damaged: [], soldiers: 0 };
+    let objs = [];
+    const wasDone = missions.done;
+    if (!water) {
+      objs = missions.blast(pos, obstacle, w);
+      res = targets.blast(pos, obstacle, w);
       // dégâts permanents : trace sur l'obstacle percuté, cratère si l'explosion a lieu près du sol
-      const ob = ev.obstacle;
-      if (ob && !ob.owner && ob.t === 1) {
-        const { normal } = colliders.surfacePoint(ob, ev.pos);
-        damage.markAt(ev.pos, normal, 2.4 + Math.random() * 0.8);
+      if (obstacle && !obstacle.owner && obstacle.t === 1) {
+        const { normal } = colliders.surfacePoint(obstacle, pos);
+        damage.markAt(pos, normal, (2.4 + Math.random() * 0.8) * Math.sqrt(w.k));
       }
-      const g = getHeight(ev.pos.x, ev.pos.z);
-      if (ev.pos.y - g < 3 && !(ob && ob.owner)) {
-        const k = 1 - Math.max(0, ev.pos.y - g) / 3; // plus faible si la charge explose en l'air
-        deformCrater(ev.pos.x, ev.pos.z, 1.2 + 0.4 * k, 0.5 * k);
+      const g = getHeight(pos.x, pos.z);
+      if (pos.y - g < 3 && !(obstacle && obstacle.owner)) {
+        const k = (1 - Math.max(0, pos.y - g) / 3) * w.crater; // plus faible si la charge explose en l'air
+        deformCrater(pos.x, pos.z, (1.2 + 0.4 * k) * Math.max(0.5, w.crater), 0.5 * k);
         grass.rebuild();
       }
     }
+    const hits = objs.map((n) => `${n} détruit`).concat(res.vehicles.map((t) => `${NAMES[t]} détruit`));
+    for (const d of res.damaged ?? []) {
+      hits.push(`${NAMES[d.type]} endommagé${d.top ? ' (toit)' : ''} — blindage ${Math.round(d.left * 100)} %`);
+    }
+    if (res.soldiers) hits.push(`${res.soldiers} soldat${res.soldiers > 1 ? 's' : ''} neutralisé${res.soldiers > 1 ? 's' : ''}`);
+    const won = missions.done && !wasDone;
+    if (won) {
+      const { drones } = missions;
+      hits.push(`${drones} drone${drones > 1 ? 's' : ''} engagé${drones > 1 ? 's' : ''} · ${clock2(missions.time)}`);
+    }
+    return { hits, won, kill: objs.length || res.vehicles.length || res.soldiers };
+  }
+
+  // impact d'une grenade larguée : bilan affiché sous le compas, le drone continue de voler
+  let reportT = 0;
+  const report = document.getElementById('report');
+  function onBomb(b) {
+    const r = strike(b.pos, b.obstacle, b.water, WEAPONS[b.weapon]);
+    const text = r.won ? 'MISSION ACCOMPLIE — ' + r.hits.join(' · ')
+      : r.hits.length ? 'IMPACT — ' + r.hits.join(' · ') : 'IMPACT — aucune cible touchée';
+    report.textContent = text;
+    report.className = r.won ? 'win' : '';
+    reportT = r.won ? 8 : 4;
+  }
+
+  function onCrash(ev) {
+    const w = ev.weapon ? WEAPONS[ev.weapon] : null;
+    let r = { hits: [], won: false, kill: 0 };
+    if (w) r = strike(ev.pos, ev.obstacle, ev.water, w);
+    else effects.explode(ev.pos, ev.water, 0.3); // largueur qui s'écrase : batterie qui brûle, pas de charge
+    const hits = r.hits;
     wreck.copy(ev.pos);
     deadTime = 0;
     videoLost = true;
@@ -236,14 +278,10 @@ async function init() {
     camPos.y = Math.max(camPos.y, getHeight(camPos.x, camPos.z) + 1.5);
     shake = 0.8;
     drone.root.visible = false;
-    const hits = res.vehicles.map((t) => `${NAMES[t]} détruit`);
-    for (const d of res.damaged ?? []) {
-      hits.push(`${NAMES[d.type]} endommagé${d.top ? ' (toit)' : ''} — blindage ${Math.round(d.left * 100)} %`);
-    }
-    if (res.soldiers) hits.push(`${res.soldiers} soldat${res.soldiers > 1 ? 's' : ''} neutralisé${res.soldiers > 1 ? 's' : ''}`);
-    if (hits.length) showStatus(res.vehicles.length || res.soldiers ? 'CIBLE ATTEINTE' : 'CIBLE TOUCHÉE', hits.join(' · '), 'hit');
+    if (r.won) showStatus('MISSION ACCOMPLIE', hits.join(' · '), 'win');
+    else if (hits.length) showStatus(r.kill ? 'CIBLE ATTEINTE' : 'CIBLE TOUCHÉE', hits.join(' · '), 'hit');
     else showStatus(ev.shot ? 'DRONE ABATTU' : link.lost ? 'SIGNAL PERDU' : 'DRONE DÉTRUIT',
-      ev.water ? 'Le drone est tombé dans la rivière' : ev.shot ? 'Touché par des tirs d\'infanterie'
+      ev.water ? 'Le drone est tombé dans la rivière' : ev.shot ? 'Touché par des tirs ennemis'
         : link.lost ? 'Le drone s\'est écrasé sans liaison'
         : ev.detonated ? 'Charge déclenchée — aucune cible à portée' : 'Collision',
       'dead');
@@ -288,7 +326,7 @@ async function init() {
       camera.lookAt(wreck);
     } else if (view === 'chase') {
       camElev = THREE.MathUtils.clamp(camElev + inp.mdy * 0.002, -0.25, 1.35);
-      const dist = 3.4 + drone.vel.length() * 0.05;
+      const dist = drone.cfg.cam + drone.vel.length() * 0.05;
       tmp.copy(drone.pos)
         .addScaledVector(f, -Math.cos(camElev) * dist)
         .add(new THREE.Vector3(0, Math.sin(camElev) * dist + 0.4, 0));
@@ -296,32 +334,180 @@ async function init() {
       camPos.y = Math.max(camPos.y, getHeight(camPos.x, camPos.z) + 0.5);
       camera.position.copy(camPos);
       camera.lookAt(tmp.copy(drone.pos).addScaledVector(f, 1.5).add(new THREE.Vector3(0, 0.3, 0)));
+    } else if (view === 'drop') {
+      // caméra de largage : nacelle stabilisée, verticale, le haut de l'image vers l'avant du drone
+      camera.quaternion.setFromEuler(dropEuler.set(-Math.PI / 2, drone.yaw, 0, 'YXZ'));
+      camera.position.copy(drone.root.position).add(tmp.set(0, -0.12, 0));
+      camPos.copy(camera.position);
     } else {
       // caméra fixée au châssis : elle suit exactement l'assiette du drone
       fpvTilt = THREE.MathUtils.clamp(fpvTilt - inp.mdy * 0.002, -0.6, 0.8);
       camera.quaternion.copy(drone.q).multiply(camTiltQ.setFromAxisAngle(xAxis, fpvTilt));
-      camera.position.copy(drone.root.position).add(tmp.set(0, 0.06, -0.25).applyQuaternion(drone.q));
+      camera.position.copy(drone.root.position).add(tmp.fromArray(drone.cfg.fpv).applyQuaternion(drone.q));
       camPos.copy(camera.position);
     }
   }
 
   function setView(v) {
+    if (v === 'drop' && drone.kamikaze) v = 'chase'; // pas de caméra de largage sur un drone kamikaze
     view = v;
-    drone.root.visible = v !== 'fpv' && drone.alive;
-    camera.fov = v === 'fpv' ? 95 : 72;
+    const video = v !== 'chase';
+    drone.root.visible = !video && drone.alive;
+    camera.fov = v === 'fpv' ? 95 : v === 'drop' ? dropFov : 72;
     camera.updateProjectionMatrix();
     document.body.classList.toggle('fpv', v === 'fpv');
-    grade.uniforms.grain.value = v === 'fpv' ? 0.09 : 0.025;
-    grade.uniforms.saturation.value = v === 'fpv' ? 0.65 : 0.82;
+    document.body.classList.toggle('drop', v === 'drop');
+    grade.uniforms.grain.value = video ? 0.09 : 0.025;
+    grade.uniforms.saturation.value = video ? 0.65 : 0.82;
+  }
+  let dropFov = 55;
+  const dropEuler = new THREE.Euler();
+  const dropMark = document.getElementById('drop-mark'), dropInfo = document.getElementById('drop-info');
+  const impact = new THREE.Vector3();
+  // réticule du point d'impact prévu (chute balistique depuis la position et la vitesse actuelles)
+  // Aide au largage dans la scène (toutes les vues) : trajectoire prévue de la grenade et zone d'impact au sol
+  // (anneau extérieur : rayon où les soldats sont neutralisés, disque intérieur : rayon d'effet sur un véhicule)
+  const aid = new THREE.Group();
+  const aidMat = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, depthWrite: false, fog: false, side: THREE.DoubleSide });
+  const aidRing = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 48).rotateX(-Math.PI / 2), aidMat(0xff4a3a, 0.85));
+  const aidDisc = new THREE.Mesh(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2), aidMat(0xff4a3a, 0.28));
+  const aidCross = new THREE.Mesh(new THREE.RingGeometry(0, 0.25, 4).rotateX(-Math.PI / 2), aidMat(0xffe0d0, 0.9));
+  const aidPathGeo = new THREE.BufferGeometry();
+  aidPathGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * 600), 3).setUsage(THREE.DynamicDrawUsage));
+  const aidPath = new THREE.Line(aidPathGeo, new THREE.LineDashedMaterial({ color: 0xffb0a0, dashSize: 0.6, gapSize: 0.4, transparent: true, opacity: 0.8, depthTest: false, fog: false }));
+  aidPath.frustumCulled = false;
+  for (const m of [aidRing, aidDisc, aidCross, aidPath]) { m.renderOrder = 10; aid.add(m); }
+  aid.visible = false;
+  scene.add(aid);
+  const path = [];
+  let aidPred = null;
+  function updateDropAid() {
+    aidPred = null;
+    const show = !drone.kamikaze && drone.state === 'flying' && !link.lost;
+    if (show) aidPred = predictImpact(tmp.copy(drone.pos).add(new THREE.Vector3(0, -0.25, 0)), drone.vel, getHeight, impact, path);
+    aid.visible = !!aidPred;
+    if (!aidPred) return;
+    const w = WEAPONS[drone.cfg.weapon];
+    const ok = drone.bombs > 0;
+    for (const m of [aidRing, aidDisc]) m.material.color.set(ok ? 0xff4a3a : 0x9a9a9a);
+    const p = aidPred.point;
+    aidRing.position.set(p.x, p.y + 0.15, p.z); aidRing.scale.setScalar(w.soldier);
+    aidDisc.position.copy(aidRing.position); aidDisc.scale.setScalar(Math.max(0.6, w.vehicle));
+    aidCross.position.copy(aidRing.position); aidCross.rotation.y = drone.yaw + Math.PI / 4;
+    aidCross.scale.setScalar(Math.max(1, w.vehicle));
+    // trajectoire : seulement en vue poursuite / FPV (en caméra de largage, elle se réduit à un point)
+    const n = Math.min(path.length / 3, 600);
+    aidPathGeo.attributes.position.array.set(path.slice(0, n * 3));
+    aidPathGeo.setDrawRange(0, n);
+    aidPathGeo.attributes.position.needsUpdate = true;
+    aidPath.computeLineDistances();
+    aidPath.visible = view !== 'drop';
+    // caméra de largage : le réticule de l'écran suffit, on ne garde au sol que le disque central, discret
+    aidRing.visible = view !== 'drop';
+    aidDisc.material.opacity = view === 'drop' ? 0.16 : 0.28;
+  }
+
+  function updateDropOverlay() {
+    if (view !== 'drop') return;
+    const alt = drone.pos.y - drone.ground;
+    const w = WEAPONS[drone.cfg.weapon];
+    const pr = aidPred;
+    if (pr) {
+      const p = pr.point.clone().project(camera);
+      const x = THREE.MathUtils.clamp((p.x * 0.5 + 0.5) * innerWidth, 10, innerWidth - 10);
+      const y = THREE.MathUtils.clamp((-p.y * 0.5 + 0.5) * innerHeight, 10, innerHeight - 10);
+      // taille du réticule = zone dangereuse pour les soldats, à l'échelle de l'image
+      const dist = camera.position.distanceTo(pr.point);
+      const px = (w.soldier / dist) * (innerHeight / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const size = THREE.MathUtils.clamp(px * 2, 26, innerHeight * 0.8);
+      dropMark.style.display = '';
+      dropMark.style.left = `${x}px`; dropMark.style.top = `${y}px`;
+      dropMark.style.width = dropMark.style.height = `${size}px`;
+      dropMark.style.margin = `${-size / 2}px 0 0 ${-size / 2}px`;
+      dropMark.firstElementChild.style.left = `${size + 6}px`;
+      dropMark.firstElementChild.textContent = `impact ${pr.time.toFixed(1)} s`;
+    } else dropMark.style.display = 'none';
+    dropMark.classList.toggle('empty', drone.bombs === 0);
+    dropInfo.textContent = `HAUT. ${alt.toFixed(0)} m · ${drone.bombs}/${drone.cfg.bombs} ${w.name} · F : larguer · molette : zoom ×${(55 / dropFov).toFixed(1)}`;
+  }
+
+  // ---- Choix du drone (à la base)
+  const hangar = document.getElementById('hangar');
+  const hangarList = hangar.querySelector('.h-list');
+  TYPE_ORDER.forEach((k, i) => {
+    const t = DRONE_TYPES[k];
+    const d = document.createElement('div');
+    d.className = 'h-item';
+    d.dataset.type = k;
+    d.innerHTML = `<kbd>${i + 1}</kbd><b></b><small></small>`;
+    d.querySelector('b').textContent = t.name;
+    d.querySelector('small').textContent = t.desc;
+    hangarList.appendChild(d);
+  });
+  function selectType(k) {
+    if (k === drone.type) return;
+    drone.setType(k);
+    drone.spawn(baseInfo.pad, baseInfo.yaw);
+    link.rangeK = drone.cfg.range;
+    setView(view);
   }
 
   // ---- Démarrage / capture de la souris
   loading.classList.add('hidden');
   start.classList.remove('hidden');
-  start.addEventListener('click', () => {
+  const resumeHint = document.getElementById('resume-hint');
+  resumeHint.classList.add('hidden');
+  let started = false;
+  function openMenu() {
+    document.exitPointerLock?.();
+    resumeHint.classList.remove('hidden');
+    for (const b of start.querySelectorAll('button[data-mission]')) b.classList.toggle('current', b.dataset.mission === (missions.active?.id ?? 'free'));
+    start.classList.remove('hidden');
+  }
+  start.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-mission]');
+    if (b) {
+      // nouvelle mission (ou vol libre) : objectifs remis en place, drone neuf sur la base
+      if (b.dataset.mission === 'free') missions.clear(); else missions.start(b.dataset.mission);
+      respawn(false);
+      showStatus('');
+      missionPanel.classList.remove('compact');
+    } else if (!started && e.target.closest('.panel')) return; // premier lancement : choisir dans le menu
+    started = true;
     start.classList.add('hidden');
     renderer.domElement.requestPointerLock?.();
   });
+
+  // ---- Ordre de mission et objectifs (coin supérieur droit)
+  const missionPanel = document.getElementById('mission');
+  const mp = { title: missionPanel.querySelector('.m-title'), brief: missionPanel.querySelector('.m-brief'), obj: missionPanel.querySelector('.m-obj'), foot: missionPanel.querySelector('.m-foot') };
+  const clock2 = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  let panelAcc = 0, panelKey = '';
+  function updateMissionPanel(dt) {
+    panelAcc += dt;
+    if (panelAcc < 0.25) return;
+    panelAcc = 0;
+    const m = missions.active;
+    missionPanel.classList.toggle('hidden', !m);
+    if (!m) return;
+    missionPanel.classList.toggle('win', missions.done);
+    const { n, total } = missions.progress;
+    const key = m.id + missions.objs.map((o) => `${o.alive}${o.found}`).join('') + missions.done;
+    if (key !== panelKey) {
+      panelKey = key;
+      mp.title.textContent = missions.done ? `MISSION ACCOMPLIE — ${m.name.toUpperCase()}` : `MISSION — ${m.name.toUpperCase()}`;
+      mp.brief.textContent = m.brief;
+      mp.obj.innerHTML = '';
+      for (const o of missions.objs) {
+        const d = document.createElement('div');
+        d.className = !o.alive ? 'done' : o.found ? 'found' : '';
+        d.textContent = `${!o.alive ? '■' : '□'} ${o.name}${o.alive ? (o.found ? ' — repéré' : ' — position inconnue') : ' — détruit'}`;
+        mp.obj.appendChild(d);
+      }
+    }
+    mp.foot.textContent = `${n}/${total} détruits · drones : ${missions.drones} · ${clock2(missions.time)}${missions.done ? ' · Tab : menu' : ''}`;
+  }
+  let notice = '', noticeT = 0;
   renderer.domElement.addEventListener('click', () => {
     if (!input.locked) renderer.domElement.requestPointerLock?.();
   });
@@ -338,8 +524,17 @@ async function init() {
   renderer.setAnimationLoop(() => {
     const dt = Math.min(clock.getDelta(), 0.05);
     const inp = input.read();
-    if (input.consume('KeyV') || input.consume('KeyC') || inp.toggleView) setView(view === 'fpv' ? 'chase' : 'fpv');
+    if (input.consume('KeyV')) setView(view === 'chase' ? 'fpv' : 'chase');
+    if (input.consume('KeyC')) setView(view === 'drop' ? 'chase' : 'drop');
+    if (inp.toggleView) setView(view === 'chase' ? 'fpv' : view === 'fpv' && !drone.kamikaze ? 'drop' : 'chase');
+    if (view === 'drop' && inp.wheel) { // zoom de la caméra de largage
+      dropFov = THREE.MathUtils.clamp(dropFov * (1 + inp.wheel * 0.12), 12, 75);
+      camera.fov = dropFov; camera.updateProjectionMatrix();
+      inp.wheel = 0;
+    }
     if (input.consume('KeyH')) document.getElementById('help').classList.toggle('hidden');
+    if (input.consume('Tab')) openMenu();
+    if (input.consume('KeyB')) missionPanel.classList.toggle('compact');
     if (input.consume('KeyG')) gtao.enabled = !gtao.enabled; // occlusion ambiante (coûteuse)
     if (input.consume('KeyM') || inp.toggleMode) drone.setMode(drone.mode === 'stab' ? 'acro' : 'stab');
 
@@ -363,18 +558,37 @@ async function init() {
         showStatus('SIGNAL PERDU', 'Drone posé hors de portée', 'dead');
       }
       let ev = drone.update(dt, link.lost ? { forward: 0, right: 0, up: 0, yaw: 0, mdx: 0, mdy: 0, wheel: 0 } : inp, world);
-      // mise à feu volontaire (F, clic gauche, manette B), ou contact avec un soldat
+      // F, clic gauche, manette B : mise à feu (kamikaze) ou largage d'une grenade
       const fire = [input.consume('KeyF'), input.consume('Mouse0'), inp.detonate].some(Boolean);
-      if (!ev && ((fire && !link.lost) || (drone.alive && targets.touches(drone.pos, 0.3)))) {
-        ev = drone.detonate();
-        if (ev) ev.detonated = true;
+      if (drone.kamikaze) {
+        if (!ev && ((fire && !link.lost) || (drone.alive && targets.touches(drone.pos, 0.3)))) {
+          ev = drone.detonate();
+          if (ev) ev.detonated = true;
+        }
+      } else if (fire && !link.lost && drone.state === 'flying') {
+        const b = drone.drop();
+        if (b) bombs.release(b);
+        else { report.textContent = 'PLUS DE GRENADES — retour à la base pour réarmer'; report.className = ''; reportT = 2.5; }
       }
       if (ev?.type === 'crash') onCrash(ev);
+      if (ev?.type === 'takeoff' && !drone.kamikaze && view !== 'drop') { // rappel : caméra verticale pour viser
+        report.textContent = 'C : caméra de largage (vue vers le sol)'; report.className = ''; reportT = 4;
+      }
       input.consume('Enter'); input.consume('KeyR');
     }
+    // à la base : choix du drone (1 à 4), réarmement et remise en état des largueurs
+    const atBase = deadTime < 0 && drone.state === 'landed' && drone.pos.distanceTo(baseInfo.pad) < 12; // posé dans l'enceinte de la base
+    for (let i = 0; i < TYPE_ORDER.length; i++) {
+      if ((input.consume(`Digit${i + 1}`) | input.consume(`Numpad${i + 1}`)) && atBase) selectType(TYPE_ORDER[i]);
+    }
+    if (atBase && !drone.kamikaze && (drone.bombs < drone.cfg.bombs || drone.hp < drone.cfg.hp)) {
+      drone.rearm(); drone.repair();
+      report.textContent = 'RÉARMÉ — batterie changée'; report.className = ''; reportT = 2.5;
+    }
+    hangar.classList.toggle('hidden', !atBase);
+    if (atBase) for (const d of hangarList.children) d.classList.toggle('sel', d.dataset.type === drone.type);
     if (deadTime < 0 && drone.state === 'landed') {
-      const atBase = drone.pos.distanceTo(baseInfo.pad) < 3;
-      showStatus(atBase ? 'PRÊT AU DÉCOLLAGE' : 'POSÉ', 'Espace / ↑ pour décoller', 'info');
+      showStatus(atBase ? 'PRÊT AU DÉCOLLAGE' : 'POSÉ', drone.cfg.kind === 'wing' ? 'Espace / ↑ : lancer l\'aile' : 'Espace / ↑ pour décoller', 'info');
     } else if (deadTime < 0 && drone.state === 'flying') showStatus('');
 
     // alertes liaison
@@ -386,18 +600,29 @@ async function init() {
       else if (link.jam > 0.25) w = 'BROUILLAGE';
       else if (link.quality < 0.55) w = 'SIGNAL FAIBLE';
     }
+    // messages de mission (objectif repéré…)
+    if (missions.events.length) { notice = missions.events.shift(); noticeT = 3; }
+    noticeT -= dt;
+    if (!w && noticeT > 0 && deadTime < 0) w = notice;
     warn.textContent = w;
     warn.classList.toggle('hidden', !w);
 
     // interférences : en vue FPV seulement (c'est le retour vidéo qui est brouillé)
-    const fpv = view === 'fpv';
+    const fpv = view !== 'chase';
     grade.uniforms.interf.value = fpv ? (videoLost ? 1 : Math.min(1, link.noise + hitFlash * 0.7)) : 0;
     grade.uniforms.snow.value = fpv && videoLost ? 1 : 0;
 
     updateCamera(dt, inp);
-    effects.update(dt);
+    updateDropAid();
+    updateDropOverlay();
+    // grenades en chute (elles continuent de tomber même si le drone est perdu)
+    for (const b of bombs.update(dt, world, (p, r) => targets.touches(p, r))) onBomb(b);
+    reportT -= dt;
+    report.classList.toggle('hidden', reportT <= 0);
+    effects.update(dt, camera.position);
     // l'infanterie tire sur le drone
     const fireEv = targets.update(dt, drone, camera.position);
+    fireEv.hits += missions.update(dt, drone).hits; // canons antiaériens des missions
     for (let i = 0; i < fireEv.hits && deadTime < 0; i++) {
       const r = drone.hit();
       if (!r) break;
@@ -416,7 +641,8 @@ async function init() {
     sky.position.copy(camera.position);
     grade.uniforms.time.value += dt;
 
-    hud.update(dt, drone, view, link, targets);
+    hud.update(dt, drone, view, link, targets, missions);
+    updateMissionPanel(dt);
     composer.render(dt);
   });
 }

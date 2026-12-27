@@ -1,5 +1,6 @@
 // Affichage tête haute : télémétrie, compas, mini-carte.
 import { HALF, SEG, WATER_Y, heights, colors } from './terrain.js';
+import { WEAPONS } from './weapons.js';
 
 const $ = (id) => document.getElementById(id);
 const MAP = 200;
@@ -12,7 +13,7 @@ export class Hud {
     this.el = {
       alt: $('h-alt'), asl: $('h-asl'), spd: $('h-spd'), vs: $('h-vs'),
       vmax: $('h-vmax'), thr: $('h-thr'), mode: $('h-mode'), pos: $('h-pos'), view: $('h-view'), fps: $('h-fps'),
-      lq: $('h-lq'), lqbar: $('h-lqbar'), home: $('h-home'), score: $('h-score'), hp: $('h-hp'),
+      lq: $('h-lq'), type: $('h-type'), ammo: $('h-ammo'), lqbar: $('h-lqbar'), home: $('h-home'), score: $('h-score'), hp: $('h-hp'),
     };
     this.map = $('minimap').getContext('2d');
     this.compass = $('compass').getContext('2d');
@@ -59,7 +60,7 @@ export class Hud {
     return [((x + HALF) / (2 * HALF)) * MAP, ((z + HALF) / (2 * HALF)) * MAP];
   }
 
-  update(dt, drone, view, link, targets) {
+  update(dt, drone, view, link, targets, missions = null) {
     this.frames++;
     this.fpsAcc += dt;
     this.acc += dt;
@@ -72,9 +73,14 @@ export class Hud {
     e.asl.textContent = drone.pos.y.toFixed(0);
     e.spd.textContent = (Math.hypot(drone.vel.x, drone.vel.z) * 3.6).toFixed(0);
     e.vs.textContent = (drone.vel.y >= 0 ? '+' : '') + drone.vel.y.toFixed(1);
-    e.vmax.textContent = drone.mode === 'stab' ? `${Math.round((drone.maxTilt * 180) / Math.PI)}°` : '—';
+    const wing = drone.cfg.kind === 'wing';
+    e.vmax.textContent = drone.mode === 'stab' && !wing ? `${Math.round((drone.maxTilt * 180) / Math.PI)}°` : '—';
+    e.type.textContent = drone.cfg.name.toUpperCase();
+    e.ammo.textContent = drone.kamikaze ? `charge (${WEAPONS[drone.cfg.weapon].name})`
+      : `${'●'.repeat(drone.bombs)}${'○'.repeat(drone.cfg.bombs - drone.bombs)} ${WEAPONS[drone.cfg.weapon].name}`;
+    e.ammo.className = !drone.kamikaze && drone.bombs === 0 ? 'warn' : '';
     e.thr.textContent = `${Math.round(drone.throttle * 100)} %`;
-    e.mode.textContent = drone.mode === 'stab' ? 'STAB' : 'ACRO';
+    e.mode.textContent = wing ? 'AILE' : drone.mode === 'stab' ? 'STAB' : 'ACRO';
     e.mode.className = drone.mode === 'acro' ? 'acro' : '';
     e.pos.textContent = `${drone.pos.x.toFixed(0)} / ${(-drone.pos.z).toFixed(0)}`;
     // liaison : qualité en % + barres, couleur selon le niveau
@@ -92,9 +98,10 @@ export class Hud {
     e.score.textContent = `${targets.score.vehicles} vhc · ${targets.score.soldiers} sld`;
     // état du drone : un carré par point de vie restant
     const hp = Math.max(0, drone.hp);
-    e.hp.textContent = '■'.repeat(hp) + '□'.repeat(3 - hp);
-    e.hp.className = hp >= 3 ? '' : hp === 2 ? 'warn' : 'crit';
-    e.view.textContent = view === 'fpv' ? 'VUE FPV' : 'VUE POURSUITE';
+    const maxHp = drone.cfg.hp;
+    e.hp.textContent = '■'.repeat(hp) + '□'.repeat(Math.max(0, maxHp - hp));
+    e.hp.className = hp >= maxHp ? '' : hp > maxHp / 2 ? 'warn' : 'crit';
+    e.view.textContent = view === 'fpv' ? 'VUE FPV' : view === 'drop' ? 'CAMÉRA DE LARGAGE' : 'VUE POURSUITE';
     if (this.fpsAcc > 1) {
       e.fps.textContent = `${Math.round(this.frames / this.fpsAcc)} i/s`;
       this.frames = 0; this.fpsAcc = 0;
@@ -106,7 +113,7 @@ export class Hud {
     // base : carré bleu + portée radio
     const [bx, by] = this.toMap(b.x, b.z);
     m.strokeStyle = 'rgba(120,190,255,0.35)'; m.setLineDash([3, 3]);
-    m.beginPath(); m.arc(bx, by, (1050 / (2 * HALF)) * MAP, 0, Math.PI * 2); m.stroke();
+    m.beginPath(); m.arc(bx, by, ((1050 * link.rangeK) / (2 * HALF)) * MAP, 0, Math.PI * 2); m.stroke();
     m.setLineDash([]);
     m.fillStyle = '#4aa8ff'; m.strokeStyle = '#000';
     m.fillRect(bx - 3, by - 3, 6, 6); m.strokeRect(bx - 3, by - 3, 6, 6);
@@ -117,6 +124,23 @@ export class Hud {
       m.beginPath(); m.moveTo(vx - 3, vy - 3); m.lineTo(vx + 3, vy + 3); m.moveTo(vx + 3, vy - 3); m.lineTo(vx - 3, vy + 3); m.stroke();
     }
     m.lineWidth = 1;
+    // mission : zone de recherche (orange) et objectifs repérés (losanges ; barrés une fois détruits)
+    if (missions?.active) {
+      const k = MAP / (2 * HALF);
+      if (missions.zone && !missions.done) {
+        const [zx, zy] = this.toMap(missions.zone.x, missions.zone.z);
+        m.fillStyle = 'rgba(255,160,60,0.16)'; m.strokeStyle = 'rgba(255,170,70,0.9)';
+        m.setLineDash([4, 3]);
+        m.beginPath(); m.arc(zx, zy, missions.zone.r * k, 0, Math.PI * 2); m.fill(); m.stroke();
+        m.setLineDash([]);
+      }
+      for (const o of missions.objs) {
+        if (!o.found) continue;
+        const [ox, oy] = this.toMap(o.x, o.z);
+        m.fillStyle = o.alive ? '#ff8a3d' : '#5a5a5a'; m.strokeStyle = '#000';
+        m.beginPath(); m.moveTo(ox, oy - 5); m.lineTo(ox + 4, oy); m.lineTo(ox, oy + 5); m.lineTo(ox - 4, oy); m.closePath(); m.fill(); m.stroke();
+      }
+    }
     const [mx, my] = this.toMap(drone.pos.x, drone.pos.z);
     m.save();
     m.translate(mx, my);

@@ -105,8 +105,11 @@ function prepMaterial(m) {
 
 export async function loadModels() {
   const loader = new GLTFLoader();
-  const [bags, crate, hedgehog, drone, t72, btr, ural, wT72, soldierGltf] = await Promise.all([
-    ...['sandbags', 'ammo_crate', 'hedgehog', 'fpv_drone', 't72b3', 'btr80', 'ural', 'wreck_t72b'].map((n) => load(loader, n)),
+  const HOUSES = ['house_ua', 'house_brick', 'house_veranda', 'house_farm', 'house_damaged', 'house_ruin', 'house_burnt'];
+  const [bags, crate, hedgehog, drone, t72, btr, ural, wT72, hUa, hBrick, hVeranda, hFarm, hDamaged, hRuin, hBurnt,
+    mavic, hexa, wing, radar, d30, soldierGltf] = await Promise.all([
+    ...['sandbags', 'ammo_crate', 'hedgehog', 'fpv_drone', 't72b3', 'btr80', 'ural', 'wreck_t72b', ...HOUSES,
+      'mavic', 'hexacopter', 'wing', 'radar_p18', 'd30'].map((n) => load(loader, n)),
     loader.loadAsync(DIR + 'soldier.glb'),
   ]);
 
@@ -144,14 +147,203 @@ export async function loadModels() {
     bakeWreck(wT72, { ground: (x, y, z) => Math.abs(z - 0.08) > 2.2 && y > -0.3, keep: () => true, tint: 0.45 }),
   ];
 
-  return { bag, crate: crateM, hedgehog: hedgehogM, drone: droneM, vehicles, wrecks, soldier: bakeSoldier(soldierGltf) };
+  // maisons de village (longueur réelle du grand côté, en m) ; maison endommagée : aussi en version calcinée
+  const damaged = bakeVehicle(hDamaged, 0, { span: 13 });
+  const houses = {
+    intact: [bakeVehicle(hUa, 0, { span: 11 }), bakeVehicle(hBrick, 0, { span: 9 }), bakeVehicle(hVeranda, 0, { span: 11.5 }), bakeVehicle(hFarm, 0, { span: 12 })],
+    damaged: [damaged, { object: damaged.burnt, size: damaged.size }],
+    ruin: [bakeVehicle(hRuin, 0, { span: 13 }), bakeVehicle(hBurnt, 0, { span: 10 })],
+  };
+
+  // objectifs des missions : scènes entières (pièces animées : antenne du radar, tourelle de l'obusier)
+  for (const root of [radar, d30]) root.traverse((o) => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; prepMaterial(o.material); } });
+  // livrée sable → vert armée ; le drapeau ukrainien peint sur le bouclier est effacé (pièce ennemie)
+  const flag = (r, g, b) => (b > r + 50 && b > g + 15) || (r > 150 && g > 120 && b < g * 0.4);
+  d30.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material.color.setRGB(0.62, 0.7, 0.5);
+    if (o.material.map && !o.material.map.userData.scrubbed) { o.material.map = scrubWhite(o.material.map, 0, flag); o.material.map.userData.scrubbed = true; }
+  });
+
+  const drones = { mavic: bakeMavic(mavic), bomber: bakeHexa(hexa), wing: bakeWing(wing) };
+
+  return { bag, crate: crateM, hedgehog: hedgehogM, drone: droneM, drones, radar, d30, vehicles, wrecks, houses, soldier: bakeSoldier(soldierGltf) };
+}
+
+// ---------------------------------------------------------------- Drones téléchargés
+// Chaque drone est rendu en géométries (le corps, et une géométrie par hélice, centrée sur son moyeu) dans le
+// repère du jeu : avant vers -z, mètres. Les matériaux sont posés par drone.js.
+
+// composantes connexes d'une géométrie non indexée (sommets soudés par position) : [{ tris, box }]
+function components(geometry, tol = 1e-3) {
+  const welded = mergeVertices(new THREE.BufferGeometry().setAttribute('position', geometry.attributes.position), tol);
+  const idx = welded.index.array, nTri = idx.length / 3;
+  const parent = new Int32Array(welded.attributes.position.count).map((_, i) => i);
+  const find = (a) => { while (parent[a] !== a) a = parent[a] = parent[parent[a]]; return a; };
+  for (let t = 0; t < nTri; t++) {
+    const a = find(idx[t * 3]);
+    parent[find(idx[t * 3 + 1])] = a; parent[find(idx[t * 3 + 2])] = a;
+  }
+  const comps = new Map(), pos = geometry.attributes.position, v = new THREE.Vector3();
+  for (let t = 0; t < nTri; t++) {
+    const r = find(idx[t * 3]);
+    if (!comps.has(r)) comps.set(r, { tris: [], box: new THREE.Box3() });
+    const c = comps.get(r);
+    c.tris.push(t);
+    for (let k = 0; k < 3; k++) c.box.expandByPoint(v.fromBufferAttribute(pos, t * 3 + k));
+  }
+  return [...comps.values()];
+}
+
+// sous-géométrie (non indexée) faite des triangles `tris`
+function subGeometry(geometry, tris) {
+  const out = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(geometry.attributes)) {
+    const arr = new Float32Array(tris.length * 3 * a.itemSize);
+    let o = 0;
+    for (const t of tris) for (let k = 0; k < 3; k++) for (let d = 0; d < a.itemSize; d++) arr[o++] = a.getComponent(t * 3 + k, d);
+    out.setAttribute(name, new THREE.BufferAttribute(arr, a.itemSize));
+  }
+  return out;
+}
+
+// géométrie d'hélice ramenée sur son moyeu `hub` ; renvoie { pos, geometry, r }
+function propAt(geometry, hub) {
+  geometry.translate(-hub.x, -hub.y, -hub.z);
+  const p = geometry.attributes.position;
+  let r = 0;
+  for (let i = 0; i < p.count; i++) r = Math.max(r, Math.hypot(p.getX(i), p.getZ(i)));
+  geometry.computeBoundingSphere();
+  return { pos: hub.clone(), geometry, r };
+}
+
+function meshesOf(root) {
+  root.updateMatrixWorld(true);
+  const list = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const g = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone()).applyMatrix4(o.matrixWorld);
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(k)) g.deleteAttribute(k);
+    list.push({ o, g });
+  });
+  return list;
+}
+
+// Mavic 3 (un seul maillage, issu d'un STL) : les pales sont des pièces séparées près des 4 moteurs, au-dessus
+// des cloches ; avant vers -z dans le fichier. Mis à l'échelle ~1,25 × le vrai (lisibilité en vue poursuite).
+function bakeMavic(root) {
+  const { g } = meshesOf(root)[0];
+  const MOT = [[20.1, 1.5], [-30.3, 1.5], [18.1, 47], [-28.2, 47]]; // moteurs (unités du fichier)
+  const C = new THREE.Vector3(-5.1, 4.5, 24.3), k = 0.48 / 68;
+  const blades = MOT.map(() => []), body = [];
+  const m = new THREE.Vector3(), sz = new THREE.Vector3();
+  for (const c of components(g)) {
+    c.box.getCenter(m); c.box.getSize(sz);
+    const i = MOT.findIndex(([x, z]) => Math.hypot(m.x - x, m.z - z) < 15);
+    if (i >= 0 && m.y > 4 && Math.max(sz.x, sz.z) < 13) blades[i].push(...c.tris);
+    else body.push(...c.tris);
+  }
+  const fix = (geo) => geo.translate(-C.x, -C.y, -C.z).scale(k, k, k);
+  const props = MOT.map(([x, z], i) => {
+    const geo = fix(subGeometry(g, blades[i]));
+    geo.computeBoundingBox();
+    const b = geo.boundingBox;
+    return propAt(geo, new THREE.Vector3((x - C.x) * k, (b.min.y + b.max.y) / 2, (z - C.z) * k));
+  });
+  const geometry = fix(subGeometry(g, body));
+  geometry.computeBoundingBox();
+  return { geometry, props };
+}
+
+// recolore une texture (livrée jaune et blanche de drone agricole → vert olive ; le noir reste noir)
+function oliveTexture(tex) {
+  const img = tex.image, cv = document.createElement('canvas');
+  cv.width = img.width; cv.height = img.height;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const data = ctx.getImageData(0, 0, cv.width, cv.height), d = data.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const l = 0.3 * r + 0.59 * g + 0.11 * b, sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (sat < 40 && l < 90) continue;
+    d[i] = l * 0.42; d[i + 1] = l * 0.47; d[i + 2] = l * 0.33;
+  }
+  ctx.putImageData(data, 0, 0);
+  const out = new THREE.CanvasTexture(cv);
+  for (const key of ['colorSpace', 'flipY', 'wrapS', 'wrapT']) out[key] = tex[key];
+  out.anisotropy = 4;
+  return out;
+}
+
+// Hexacoptère (drone agricole) : pièces séparées ; les hélices sont les fines pièces au bout des 6 bras.
+// Mis à l'échelle d'un gros hexacoptère de bombardement (moteurs à 0,76 m du centre).
+function bakeHexa(root) {
+  const list = meshesOf(root);
+  const material = list[0].o.material;
+  if (material.map) material.map = oliveTexture(material.map);
+  material.roughness = 0.75; material.metalness = 0.15;
+  const k = 0.76 / 0.099;
+  const body = [], groups = [];
+  const m = new THREE.Vector3(), sz = new THREE.Vector3();
+  for (const { g } of list) {
+    if (!g.attributes.uv) continue;
+    g.computeBoundingBox(); g.boundingBox.getCenter(m); g.boundingBox.getSize(sz);
+    if (Math.hypot(m.x, m.z) > 0.08 && sz.y < 0.012 && Math.max(sz.x, sz.z) > 0.06) {
+      let grp = groups.find((q) => Math.hypot(q.x - m.x, q.z - m.z) < 0.03);
+      if (!grp) groups.push(grp = { x: m.x, z: m.z, y: m.y, geos: [] });
+      grp.geos.push(g);
+    } else body.push(g);
+  }
+  if (groups.length !== 6) console.warn(`Hexacoptère : ${groups.length} hélices trouvées`);
+  const geometry = mergeGeometries(body).scale(k, k, k);
+  geometry.computeBoundingBox();
+  const props = groups.map((q) => propAt(mergeGeometries(q.geos).scale(k, k, k), new THREE.Vector3(q.x * k, q.y * k, q.z * k)));
+  // centre : moyenne des moyeux ; posé plus tard par drone.js
+  const c = props.reduce((a, p) => a.add(p.pos), new THREE.Vector3()).divideScalar(props.length);
+  geometry.translate(-c.x, 0, -c.z);
+  props.forEach((p) => { p.pos.x -= c.x; p.pos.z -= c.z; });
+  geometry.computeBoundingBox();
+  return { geometry, material, props };
+}
+
+// Aile volante : couleurs par sommet (extrados jaune / rouge, intrados gris, nacelle noire), pas d'UV.
+// Nez vers -x dans le fichier ; à l'arrière, une bague de moteur sans hélice (ajoutée par drone.js).
+// L'extrados prend le camouflage (UV projetées du dessus), l'intrados reste gris clair.
+function bakeWing(root) {
+  const { g } = meshesOf(root)[0];
+  const col = g.attributes.color, pos = g.attributes.position;
+  // bague du moteur : sommets gris à l'arrière, sur l'axe
+  const ring = new THREE.Box3(), v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    if (v.x > 505 && Math.abs(v.z) < 45 && Math.abs(col.getX(i) - 0.61) < 0.02) ring.expandByPoint(v);
+  }
+  const hub = ring.getCenter(new THREE.Vector3());
+  hub.x = ring.max.x;
+  for (let i = 0; i < pos.count; i++) {
+    const r = col.getX(i), gg = col.getY(i), bb = col.getZ(i);
+    if (Math.max(r, gg, bb) - Math.min(r, gg, bb) > 0.2) col.setXYZ(i, 1, 1, 1); // peinture → camouflage
+    else if (r > 0.5) col.setXYZ(i, 0.75, 0.76, 0.72);                            // intrados
+  }
+  const rot = new THREE.Matrix4().makeRotationY(-Math.PI / 2);
+  g.applyMatrix4(rot); hub.applyMatrix4(rot);
+  g.computeBoundingBox();
+  const b = g.boundingBox, c = b.getCenter(new THREE.Vector3());
+  const k = 1.64 / (b.max.x - b.min.x);
+  g.translate(-c.x, -c.y, -c.z).scale(k, k, k);
+  hub.sub(c).multiplyScalar(k);
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) { uv[i * 2] = pos.getX(i) * 0.9 + 0.5; uv[i * 2 + 1] = pos.getZ(i) * 0.9 + 0.5; }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.computeBoundingBox();
+  return { geometry: g, hub, ringR: (ring.max.y - ring.min.y) * 0.5 * k };
 }
 
 // Véhicule : maillages fusionnés par matériau (peu d'appels de dessin), avant vers +x, posé sur y = 0.
 // Renvoie un gabarit { object, burnt, size } ; chaque véhicule en jeu en fait un clone (géométries partagées).
 // Efface les marquages blancs d'une texture (croix tactiques) : pixels blancs + 2 px autour,
 // remplis de proche en proche par la moyenne des pixels voisins intacts.
-function scrubWhite(tex, threshold = 140) {
+function scrubWhite(tex, threshold = 140, hit = (r, g, b) => Math.min(r, g, b) > threshold) {
   const img = tex.image, w = img.width, h = img.height;
   const cv = document.createElement('canvas');
   cv.width = w; cv.height = h;
@@ -159,7 +351,7 @@ function scrubWhite(tex, threshold = 140) {
   ctx.drawImage(img, 0, 0);
   const data = ctx.getImageData(0, 0, w, h), d = data.data;
   let mask = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) if (Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) > threshold) mask[i] = 1;
+  for (let i = 0; i < w * h; i++) if (hit(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])) mask[i] = 1;
   for (let pass = 0; pass < 2; pass++) { // dilatation : bords anticrénelés du marquage
     const m2 = mask.slice();
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
@@ -194,7 +386,7 @@ function scrubWhite(tex, threshold = 140) {
   return out;
 }
 
-function bakeVehicle(root, rotY, { width, length, tint, scrub = [] }) {
+function bakeVehicle(root, rotY, { width, length, span, tint, scrub = [] }) {
   const turn = new THREE.Matrix4().makeRotationY(rotY);
   root.updateMatrixWorld(true);
   const groups = new Map();
@@ -215,7 +407,12 @@ function bakeVehicle(root, rotY, { width, length, tint, scrub = [] }) {
   const box = new THREE.Box3();
   parts.forEach((p) => { p.geometry.computeBoundingBox(); box.union(p.geometry.boundingBox); });
   const s = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
-  const k = width ? width / s.z : length / s.x;
+  // span : plus grande dimension horizontale ; le grand côté est ramené selon x
+  if (span && s.z > s.x) {
+    for (const p of parts) p.geometry.translate(-c.x, 0, -c.z).rotateY(Math.PI / 2).translate(c.x, 0, c.z);
+    [s.x, s.z] = [s.z, s.x];
+  }
+  const k = span ? span / s.x : width ? width / s.z : length / s.x;
   const object = new THREE.Group(), burnt = new THREE.Group();
   for (const p of parts) {
     p.geometry.translate(-c.x, -box.min.y, -c.z).scale(k, k, k);

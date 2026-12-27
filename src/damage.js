@@ -56,7 +56,13 @@ export class Damage {
     this.ray.far = 4;
     const hit = this.ray.intersectObjects(this.surfaces, false)[0];
     if (!hit || !hit.face) return false;
-    const fn = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    const fn = hit.face.normal.clone();
+    if (hit.instanceId !== undefined) { // instance (maisons) : orientation propre à l'instance
+      const im = new THREE.Matrix4();
+      hit.object.getMatrixAt(hit.instanceId, im);
+      fn.transformDirection(im);
+    }
+    fn.transformDirection(hit.object.matrixWorld);
     if (fn.dot(n) < 0) fn.negate();
     this.wallMark(hit.point, fn, size);
     return true;

@@ -47,11 +47,29 @@ le jeu les recentre et les met à l'échelle au chargement (`src/models.js`), et
 | models/btr80.glb | « BTR 80 » — https://sketchfab.com/3d-models/btr-80-004c8509eb1e4aad8093eba9b4707e79 | Brout (@davidbroutian) |
 | models/ural.glb | « Ural 4320 » — https://sketchfab.com/3d-models/ural-4320-f953c51a5dbc4a15949f4dcc0905c4e8 | Brout (@davidbroutian) |
 | models/wreck_t72b.glb | « Destroyed Russian tank T-72b Low Poly » — https://sketchfab.com/3d-models/destroyed-russian-tank-t-72b-low-poly-6245b762214a4ee5a25b499169f384b5 | lil_bentley (@lil_bentley) |
+| models/house_ua.glb | « Postsoviet Ukrainian house » — https://sketchfab.com/3d-models/postsoviet-ukrainian-house-728e3581ff724666bc7b5b3304e441e1 (matériau nommé « tripo_material » : probablement généré par IA, non signalé sur la page) | taras.yaremenco |
+| models/house_brick.glb | « Simple russia village house » — https://sketchfab.com/3d-models/simple-russia-village-house-df00a09a4fa14d28aad86a86cabe6350 | Nkz (@AhidMikk) |
+| models/house_veranda.glb | « Low-poly Brick House » — https://sketchfab.com/3d-models/low-poly-brick-house-ea82ea891829493aadeea889cd473e89 | Vitalii.Sandula |
+| models/house_farm.glb | « Rural Brick House with Barn and Chicken Coop » — https://sketchfab.com/3d-models/rural-brick-house-with-barn-and-chicken-coop-4708a315b2ff42d08c55c6f5d5ca7c21 | Vitalii.Sandula |
+| models/house_damaged.glb | « Ruined single-floor building. Game model » — https://sketchfab.com/3d-models/ruined-single-floor-building-game-model-18d1d4af0d654fcda2dc8deb2bd82d67 | Вячеслав (@fleshherbal) |
+| models/house_ruin.glb | « Ruined Building » — https://sketchfab.com/3d-models/ruined-building-14c79f1a4d8548acb6592072549569ff | Yo.Ri (@grox777) |
+| models/house_burnt.glb | « Destroyed house 1 » — https://sketchfab.com/3d-models/destroyed-house-1-15a11987563d4ba68d4fd0aa17aa68bc | Blacker (@Blacker) |
+| models/mavic.glb | « Дрон Mavic 3 / Drone Mavic 3 » — https://sketchfab.com/3d-models/mavic-3-drone-mavic-3-4cd812b26a5c4d8e90777db3ebf0db6e | maks_modeller |
+| models/hexacopter.glb | « Drone For agriculture (Low Poly) » — https://sketchfab.com/3d-models/drone-for-agriculturelow-poly-b6220a9a99d349d5aa64c8e7edef3758 | Bharat Nagar (@bharat1752nagar) |
+| models/wing.glb | « Fixed-Wing drone » — https://sketchfab.com/3d-models/fixed-wing-drone-2bdfe746bbfe47bea86b91924d9b1cef | Hakiem (@malehakim) |
+| models/radar_p18.glb | « P-18 Terek Radar (Spoon Rest D) on Ural-4320 » — https://sketchfab.com/3d-models/p-18-terek-radar-spoon-rest-d-on-ural-4320-5958ea3b6776430e9df24e5cb1b2d5bc (page marquée « Generated with AI » ; camion : Oural de Brout) | xFORTUNAx |
+| models/d30.glb | « D-30 122 mm howitzer in firing position » — https://sketchfab.com/3d-models/d-30-122-mm-howitzer-in-firing-position-7724ed9091a494ca21673c65fafaf96 (page marquée « Generated with AI ») | renat3846 |
 
 Adaptations faites au chargement (fichiers inchangés) : véhicules fusionnés par matériau, réorientés et mis à
 l'échelle réelle, BTR-80 teinté vert olive, croix tactiques blanches du T-72B3 effacées de sa texture, épave de
-T-72B (scan) détachée de son socle et assombrie (elle remplace un char détruit), épaves = même maillage avec un matériau calciné ; soldat : ses 21
+T-72B (scan) détachée de son socle et assombrie (elle remplace un char détruit),
+maisons : grand côté mis à une longueur réelle (9 à 13 m), maison endommagée aussi en version calcinée, épaves = même maillage avec un matériau calciné ; soldat : ses 21
 maillages fusionnés en un seul, textures regroupées dans un atlas et éclaircies, 4 animations utilisées
 (repos, marche, course, mort). Le soldat est livré dans une archive .zip : seul `source/soldier.glb` est gardé.
+Drones : Mavic 3 grisé, pales séparées du maillage pour tourner, largueur et grenade VOG-17 ajoutés ; drone
+agricole repeint en vert olive (texture recolorée), mis à l'échelle d'un hexacoptère lourd, hélices animées, rail
+de 3 grenades RKG-3 ajouté ; aile volante : extrados camouflé (couleurs par sommet), hélice propulsive ajoutée.
+Radar P-18 : tête d'antenne animée (rotation), filet de camouflage ajouté. D-30 : teinté vert, drapeau peint sur
+le bouclier effacé de la texture, filet et caisses d'obus ajoutés. Les deux deviennent calcinés une fois détruits.
 
 `tools/preview.html?m=<nom>&v=persp|top|side|front` affiche un modèle et sa boîte englobante (outil de mise au point).
