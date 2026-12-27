@@ -1,0 +1,328 @@
+// Arbres procéduraux : tronc et branches (cylindres texturés écorce) + plans de feuillage
+// (texture de rameau avec transparence). Quelques modèles par essence, instanciés en masse,
+// avec deux niveaux de détail : détaillé près de la caméra, simplifié au loin.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mulberry32 } from './rng.js';
+import { makePropMaterial, setLayer } from './propMaterial.js';
+import { PROP_LAYERS } from './assets.js';
+
+const BARK = 7;           // indice de l'écorce dans PROP_LAYERS
+const NEAR = 190;         // distance (m) en deçà de laquelle on affiche le modèle détaillé
+const FAR = 1150;         // au-delà, l'arbre n'est plus dessiné (brouillard)
+const UP = new THREE.Vector3(0, 1, 0);
+
+export async function loadFoliageTextures(renderer) {
+  const loader = new THREE.TextureLoader();
+  const [leaf, grass] = await Promise.all([
+    loader.loadAsync('assets/foliage/leaf_cluster.png'),
+    loader.loadAsync('assets/foliage/grass_tufts.png'),
+  ]);
+  for (const t of [leaf, grass]) {
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  }
+  return { leaf, grass };
+}
+
+// ---------------------------------------------------------------- Construction d'un modèle
+
+class TreeBuilder {
+  constructor(seed, far) {
+    this.r = mulberry32(seed);
+    this.far = far;
+    this.wood = [];
+    this.cards = [];      // {base, up, right, size}
+    this.center = new THREE.Vector3();
+  }
+  rnd(a, b) { return a + (b - a) * this.r(); }
+
+  // segment de branche entre a et b
+  limb(a, b, r0, r1) {
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    const segs = this.far ? 4 : r0 > 0.1 ? 7 : 5;
+    const g = new THREE.CylinderGeometry(r1, r0, len, segs, 1, true);
+    g.translate(0, len / 2, 0);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, dir.normalize()));
+    g.translate(a.x, a.y, a.z);
+    g.deleteAttribute('uv');
+    this.wood.push(g);
+  }
+
+  // branche courbe découpée en quelques segments ; renvoie les points
+  branch(start, dir, length, r0, r1, bend = 0.15, n = 3) {
+    const pts = [start.clone()];
+    const d = dir.clone().normalize();
+    let p = start.clone();
+    for (let i = 0; i < n; i++) {
+      d.add(new THREE.Vector3(this.rnd(-bend, bend), this.rnd(-bend, bend) * 0.5, this.rnd(-bend, bend))).normalize();
+      const q = p.clone().addScaledVector(d, length / n);
+      if (!this.far || i === 0) this.limb(p, q, r0 + (r1 - r0) * (i / n), r0 + (r1 - r0) * ((i + 1) / n));
+      else if (i === n - 1) this.limb(pts[1], q, r0 + (r1 - r0) / n, r1);
+      pts.push(q);
+      p = q;
+    }
+    return { pts, dir: d };
+  }
+
+  // touffe de feuillage autour d'un point : plans orientés vers l'extérieur de la couronne
+  foliage(at, outward, count, size, droop = 0) {
+    for (let i = 0; i < count; i++) {
+      const up = outward.clone()
+        .add(new THREE.Vector3(this.rnd(-0.7, 0.7), this.rnd(-0.4, 0.7) - droop, this.rnd(-0.7, 0.7)))
+        .normalize();
+      const side = new THREE.Vector3(this.rnd(-1, 1), this.rnd(-1, 1), this.rnd(-1, 1));
+      const right = side.cross(up).normalize();
+      if (right.lengthSq() < 0.01) continue;
+      const base = at.clone().add(new THREE.Vector3(this.rnd(-0.4, 0.4), this.rnd(-0.3, 0.3), this.rnd(-0.4, 0.4)).multiplyScalar(size));
+      this.cards.push({ base: base.addScaledVector(up, -size * 0.15), up, right, size: size * this.rnd(0.8, 1.15) });
+    }
+  }
+
+  build(crownCenter) {
+    const wood = mergeGeometries(this.wood, false); // normales lisses des cylindres conservées
+    setLayer(wood, BARK);
+    let leaves = null;
+    if (this.cards.length) {
+      const pos = [], nrm = [], uv = [];
+      const n = new THREE.Vector3();
+      for (const c of this.cards) {
+        const h = c.size, w = c.size;
+        const p0 = c.base.clone().addScaledVector(c.right, -w / 2);
+        const p1 = c.base.clone().addScaledVector(c.right, w / 2);
+        const p2 = p1.clone().addScaledVector(c.up, h);
+        const p3 = p0.clone().addScaledVector(c.up, h);
+        const quad = [[p0, 0, 0], [p1, 1, 0], [p2, 1, 1], [p0, 0, 0], [p2, 1, 1], [p3, 0, 1]];
+        for (const [p, u, v] of quad) {
+          pos.push(p.x, p.y, p.z);
+          uv.push(u, v);
+          // normales « sphériques » depuis le centre de la couronne : éclairage doux et volumique
+          n.copy(p).sub(crownCenter).normalize();
+          nrm.push(n.x, n.y, n.z);
+        }
+      }
+      leaves = new THREE.BufferGeometry();
+      leaves.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      leaves.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+      leaves.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    }
+    return { wood, leaves };
+  }
+}
+
+// Feuillu à couronne large (orme, chêne, robinier…)
+function broadTree(seed, far, bare = false) {
+  const b = new TreeBuilder(seed, far);
+  const h1 = b.rnd(2.4, 3.4);
+  const top = b.branch(new THREE.Vector3(0, -0.4, 0), new THREE.Vector3(b.rnd(-0.1, 0.1), 1, b.rnd(-0.1, 0.1)), h1 + 0.4, 0.26, 0.19, 0.06, 2).pts.at(-1);
+  const leader = b.branch(top, new THREE.Vector3(0, 1, 0), b.rnd(3.5, 4.5), 0.18, 0.05, 0.12);
+  const crown = new THREE.Vector3(0, h1 + 3.2, 0);
+  const nScaff = 4 + Math.floor(b.r() * 2);
+  const a0 = b.r() * Math.PI * 2;
+  for (let i = 0; i < nScaff; i++) {
+    const az = a0 + (i / nScaff) * Math.PI * 2 + b.rnd(-0.3, 0.3);
+    const tilt = b.rnd(0.55, 0.95);
+    const dir = new THREE.Vector3(Math.sin(tilt) * Math.cos(az), Math.cos(tilt), Math.sin(tilt) * Math.sin(az));
+    const start = top.clone().add(new THREE.Vector3(0, b.rnd(-0.3, 1.2), 0));
+    const sc = b.branch(start, dir, b.rnd(3.2, 4.6), 0.13, 0.04);
+    if (!bare) b.foliage(sc.pts.at(-1), sc.dir, far ? 3 : 6, far ? 3.8 : 2.5);
+    if (!far) {
+      for (const k of [1, 2]) {
+        const p = sc.pts[k];
+        const sdir = sc.dir.clone().add(new THREE.Vector3(b.rnd(-0.8, 0.8), b.rnd(0, 0.6), b.rnd(-0.8, 0.8))).normalize();
+        const sub = b.branch(p, sdir, b.rnd(1.6, 2.6), 0.05, 0.015, 0.2, 2);
+        if (!bare) b.foliage(sub.pts.at(-1), sub.dir.clone().add(dir).normalize(), 3, 2.2);
+      }
+    }
+  }
+  if (!bare) {
+    b.foliage(leader.pts.at(-1), UP, far ? 2 : 4, far ? 3.4 : 2.4);
+    if (!far) b.foliage(crown, UP, 3, 2.6);
+  }
+  return { ...b.build(crown), height: h1 + 8, crown: bare ? { r: 2.6, y0: h1 + 0.8 } : { r: 4.4, y0: h1 + 0.4 } };
+}
+
+// Peuplier : tronc élancé, couronne en colonne
+function poplarTree(seed, far) {
+  const b = new TreeBuilder(seed, far);
+  const H = b.rnd(13, 16);
+  const trunk = b.branch(new THREE.Vector3(0, -0.4, 0), UP, H + 0.4, 0.3, 0.05, 0.03, 4);
+  const crown = new THREE.Vector3(0, H * 0.6, 0);
+  const n = far ? 8 : 22;
+  for (let i = 0; i < n; i++) {
+    const t = 0.25 + 0.75 * (i / n);
+    const y = H * t;
+    const az = b.r() * Math.PI * 2;
+    const reach = (1 - Math.abs(t - 0.55) * 1.4) * 1.8 + 0.4;
+    const start = new THREE.Vector3(0, y, 0);
+    const dir = new THREE.Vector3(Math.cos(az) * 0.45, 1, Math.sin(az) * 0.45);
+    const br = b.branch(start, dir, reach * 1.6, 0.06, 0.02, 0.1, far ? 1 : 2);
+    b.foliage(br.pts.at(-1), new THREE.Vector3(Math.cos(az), 0.6, Math.sin(az)).normalize(), far ? 2 : 3, far ? 3.4 : 2.6);
+  }
+  b.foliage(trunk.pts.at(-1), UP, 2, 2.2);
+  return { ...b.build(crown), height: H + 2, crown: { r: 2.4, y0: H * 0.22 } };
+}
+
+// Saule : tronc court, longues branches étalées, feuillage retombant
+function willowTree(seed, far) {
+  const b = new TreeBuilder(seed, far);
+  const h1 = b.rnd(1.6, 2.4);
+  const top = b.branch(new THREE.Vector3(0, -0.4, 0), new THREE.Vector3(b.rnd(-0.2, 0.2), 1, b.rnd(-0.2, 0.2)), h1 + 0.4, 0.38, 0.28, 0.1, 2).pts.at(-1);
+  const crown = new THREE.Vector3(0, h1 + 3.5, 0);
+  const n = 6;
+  for (let i = 0; i < n; i++) {
+    const az = (i / n) * Math.PI * 2 + b.rnd(-0.3, 0.3);
+    const tilt = b.rnd(0.5, 0.85);
+    const dir = new THREE.Vector3(Math.sin(tilt) * Math.cos(az), Math.cos(tilt), Math.sin(tilt) * Math.sin(az));
+    const sc = b.branch(top, dir, b.rnd(4, 5.5), 0.16, 0.05, 0.15);
+    const out = new THREE.Vector3(Math.cos(az), 0.2, Math.sin(az)).normalize();
+    for (const k of far ? [3] : [2, 3]) b.foliage(sc.pts[k], out, far ? 3 : 4, far ? 3.6 : 2.6, 0.9);
+  }
+  return { ...b.build(crown), height: h1 + 7, crown: { r: 5.5, y0: h1 + 0.3 } };
+}
+
+// Arbre fruitier : petit, couronne basse et arrondie
+function fruitTree(seed, far) {
+  const b = new TreeBuilder(seed, far);
+  const h1 = b.rnd(1.0, 1.5);
+  const top = b.branch(new THREE.Vector3(0, -0.3, 0), UP, h1 + 0.3, 0.14, 0.1, 0.1, 1).pts.at(-1);
+  const crown = new THREE.Vector3(0, h1 + 1.8, 0);
+  for (let i = 0; i < 4; i++) {
+    const az = (i / 4) * Math.PI * 2 + b.rnd(-0.4, 0.4);
+    const dir = new THREE.Vector3(Math.cos(az) * 0.8, 1, Math.sin(az) * 0.8);
+    const sc = b.branch(top, dir, b.rnd(2.2, 3), 0.08, 0.025, 0.25);
+    b.foliage(sc.pts.at(-1), sc.dir, far ? 2 : 4, far ? 2.6 : 1.7);
+  }
+  return { ...b.build(crown), height: h1 + 4, crown: { r: 2.8, y0: h1 + 0.2 } };
+}
+
+// ---------------------------------------------------------------- Forêt (toutes les instances)
+
+function leafMaterial(tex) {
+  const m = new THREE.MeshStandardMaterial({
+    map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85, metalness: 0,
+  });
+  // pas d'inversion de la normale sur la face arrière : les deux faces s'éclairent pareil
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+      'float faceDirection = gl_FrontFacing ? 1.0 : -1.0;\nvec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;');
+  };
+  m.customProgramCacheKey = () => 'leaves-v1';
+  return m;
+}
+
+const LEAF_COLORS = {
+  field: [0x9aa070, 0x8f9a66, 0xa6a46e, 0x8b9560, 0xb0a670],
+  willow: [0xb2bf8c, 0xa8b884],
+  fruit: [0x98a46c, 0xa0a874],
+};
+const BARK_COLORS = { ok: 0x6b5d4f, dead: 0x2e2925 };
+
+export class Forest {
+  /**
+   * @param trees liste {x, y, z, s, kind, state} (state 'broken' exclu)
+   */
+  constructor(scene, trees, textures, propTextures, colliders) {
+    const leafMat = leafMaterial(textures.leaf);
+    const woodMat = makePropMaterial(propTextures, PROP_LAYERS);
+
+    // Modèles : [détaillé, lointain] par variante
+    const kinds = {
+      broad: [11, 23, 37].map((s) => [broadTree(s, false), broadTree(s, true)]),
+      poplar: [5, 9].map((s) => [poplarTree(s, false), poplarTree(s, true)]),
+      willow: [3, 4].map((s) => [willowTree(s, false), willowTree(s, true)]),
+      fruit: [7, 8].map((s) => [fruitTree(s, false), fruitTree(s, true)]),
+      bare: [13, 29].map((s) => [broadTree(s, false, true), broadTree(s, true, true)]),
+    };
+
+    // Répartition des arbres dans les modèles
+    this.groups = [];
+    const byKey = new Map();
+    const o = new THREE.Object3D();
+    const col = new THREE.Color();
+    let k = 0;
+    for (const t of trees) {
+      k++;
+      let kind;
+      if (t.state === 'dead') kind = 'bare';
+      else if (t.kind === 'field') kind = (k * 7919) % 100 < 22 ? 'poplar' : 'broad';
+      else kind = t.kind;
+      const variants = kinds[kind];
+      const vi = (k * 104729) % variants.length;
+      const key = `${kind}-${vi}`;
+      if (!byKey.has(key)) byKey.set(key, { models: variants[vi], items: [] });
+      const tpl = variants[vi][0];
+      const scale = t.s * (kind === 'poplar' ? 0.9 : 1) * (0.85 + ((k * 31) % 30) / 100);
+      o.position.set(t.x, t.y, t.z);
+      o.rotation.set(((k % 7) - 3) * 0.012, (k * 2.399) % (Math.PI * 2), ((k % 5) - 2) * 0.012);
+      o.scale.setScalar(scale);
+      o.updateMatrix();
+      const leafHex = kind === 'bare' ? 0 : (LEAF_COLORS[t.kind] ?? LEAF_COLORS.field)[k % 5 % (LEAF_COLORS[t.kind] ?? LEAF_COLORS.field).length];
+      // volumes de collision : tronc, puis couronne
+      colliders.cylinder(t.x, t.z, 0.3 * scale, t.y - 1, t.y + tpl.crown.y0 * scale);
+      colliders.cylinder(t.x, t.z, tpl.crown.r * scale * 0.8, t.y + tpl.crown.y0 * scale, t.y + tpl.height * scale);
+      byKey.get(key).items.push({
+        x: t.x, z: t.z,
+        matrix: o.matrix.clone(),
+        leaf: new THREE.Color(leafHex).multiplyScalar(0.92 + ((k * 13) % 17) / 100),
+        bark: new THREE.Color(kind === 'bare' ? BARK_COLORS.dead : BARK_COLORS.ok),
+        height: tpl.height * scale,
+      });
+    }
+
+    for (const { models, items } of byKey.values()) {
+      const g = { items, meshes: [] };
+      models.forEach(({ wood, leaves }, lod) => {
+        const w = new THREE.InstancedMesh(wood, woodMat, items.length);
+        const l = leaves ? new THREE.InstancedMesh(leaves, leafMat, items.length) : null;
+        for (const m of [w, l]) {
+          if (!m) continue;
+          m.frustumCulled = false;
+          m.castShadow = lod === 0; // seuls les arbres proches projettent une ombre (zone d'ombre ±110 m)
+          m.receiveShadow = true;
+          m.setColorAt(0, col.set(0xffffff)); // crée le tampon de couleurs d'instance dès le départ
+          m.count = 0;
+          scene.add(m);
+        }
+        if (l) l.userData.noAO = true; // l'occlusion ambiante ignore la transparence des feuilles
+        g.meshes.push({ w, l });
+      });
+      // couleurs fixées une fois pour toutes dans l'ordre des items ; on les recopie à chaque tri
+      this.groups.push(g);
+    }
+    this.last = new THREE.Vector3(1e9, 0, 1e9);
+    this.timer = 0;
+  }
+
+  // Répartit les instances entre modèle détaillé et lointain selon la distance à la caméra
+  update(dt, camPos) {
+    this.timer -= dt;
+    if (this.timer > 0 && this.last.distanceToSquared(camPos) < 12 * 12) return;
+    this.timer = 0.5;
+    this.last.copy(camPos);
+    const near2 = NEAR * NEAR, far2 = FAR * FAR;
+    for (const g of this.groups) {
+      const counts = [0, 0];
+      for (const it of g.items) {
+        const dx = it.x - camPos.x, dz = it.z - camPos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > far2) continue;
+        const lod = d2 < near2 ? 0 : 1;
+        const { w, l } = g.meshes[lod];
+        const i = counts[lod]++;
+        w.setMatrixAt(i, it.matrix);
+        w.setColorAt(i, it.bark);
+        if (l) { l.setMatrixAt(i, it.matrix); l.setColorAt(i, it.leaf); }
+      }
+      g.meshes.forEach(({ w, l }, lod) => {
+        for (const m of [w, l]) {
+          if (!m) continue;
+          m.count = counts[lod];
+          m.instanceMatrix.needsUpdate = true;
+          if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        }
+      });
+    }
+  }
+}

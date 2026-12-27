@@ -1,0 +1,96 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #b2b9bd; font-family: system-ui, sans-serif; }
+#app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+.hidden { display: none !important; }
+
+#hud { position: fixed; inset: 0; pointer-events: none; color: #e8f2e0; }
+.osd {
+  position: absolute; top: 16px; left: 16px;
+  font: 600 14px/1.45 ui-monospace, "DejaVu Sans Mono", monospace;
+  text-shadow: 0 0 3px #000, 0 0 1px #000;
+}
+.osd .lbl { display: inline-block; width: 52px; color: #a9d18e; }
+.osd .dim { color: #c9d4c0; opacity: .75; font-size: 12px; }
+
+#compass { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); }
+#minimap {
+  position: absolute; right: 16px; bottom: 16px; width: 200px; height: 200px;
+  border: 1px solid rgba(255,255,255,.45); box-shadow: 0 0 10px rgba(0,0,0,.4);
+}
+#help {
+  position: absolute; left: 16px; bottom: 16px; padding: 10px 12px;
+  background: rgba(15, 18, 14, .55); border-radius: 6px;
+  font-size: 13px; line-height: 1.8; color: #e9eee4;
+}
+kbd {
+  display: inline-block; min-width: 20px; padding: 0 5px; margin: 0 1px; text-align: center;
+  border: 1px solid rgba(255,255,255,.4); border-radius: 3px; background: rgba(255,255,255,.1);
+  font: 12px/18px ui-monospace, monospace;
+}
+
+/* Vue FPV : vignette, lignes de balayage, réticule */
+#fpv-overlay { position: fixed; inset: 0; pointer-events: none; display: none; }
+body.fpv #fpv-overlay { display: block; }
+#fpv-overlay::before {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%);
+}
+#fpv-overlay::after {
+  content: ""; position: absolute; inset: 0; opacity: .12;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.6) 0 1px, transparent 1px 3px);
+}
+#crosshair {
+  position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; transform: translate(-50%, -50%);
+  border: 1px solid rgba(220, 255, 200, .7); border-radius: 50%;
+}
+#crosshair::before, #crosshair::after {
+  content: ""; position: absolute; background: rgba(220, 255, 200, .8);
+}
+#crosshair::before { left: 50%; top: -12px; bottom: -12px; width: 1px; }
+#crosshair::after { top: 50%; left: -12px; right: -12px; height: 1px; }
+#rec { position: absolute; top: 18px; right: 24px; color: #ff4d3d; font: 700 14px ui-monospace, monospace; text-shadow: 0 0 3px #000; }
+
+#loading, #start {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #eef2ea; font-size: 20px; letter-spacing: .03em;
+}
+#loading { background: #2a2e2b; }
+#start { background: rgba(20, 24, 20, .45); cursor: pointer; }
+#start .panel { text-align: center; padding: 28px 44px; background: rgba(15, 18, 14, .7); border-radius: 10px; }
+#start h1 { margin: 0 0 6px; font-size: 44px; letter-spacing: .3em; }
+#start p { margin: 6px 0; }
+#start .hint { margin-top: 18px; font-weight: 700; color: #c6e3a8; }
+#start .small { font-size: 13px; opacity: .8; }
+
+/* Liaison radio dans l'OSD */
+.osd .bars { letter-spacing: -1px; font-size: 11px; }
+.osd .warn { color: #ffcf4a; }
+.osd .crit { color: #ff5a4a; }
+
+/* Alertes et messages d'état */
+#warn {
+  position: fixed; top: 64px; left: 50%; transform: translateX(-50%); pointer-events: none;
+  font: 700 15px ui-monospace, monospace; letter-spacing: 3px; color: #ffcf4a;
+  padding: 3px 12px; background: rgba(0,0,0,.35); border: 1px solid rgba(255,207,74,.6);
+  animation: blink 0.8s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: .35; } }
+#status {
+  position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); text-align: center;
+  pointer-events: none; font-family: ui-monospace, monospace; color: #e8f2e0; text-shadow: 0 0 6px #000, 0 0 2px #000;
+}
+#status .title { font: 700 30px ui-monospace, monospace; letter-spacing: 6px; }
+#status .sub { margin-top: 8px; font-size: 14px; letter-spacing: 1px; }
+#status.info { top: 84%; }
+#status.info .title { font-size: 18px; color: #a9d18e; }
+#status.dead .title { color: #ff5a4a; font-size: 38px; }
+
+#start .credits { margin-top: 18px; font-size: 11px; opacity: .55; max-width: 520px; line-height: 1.4; }
+#status.hit .title { color: #ffb347; font-size: 34px; }
+.osd .lbl { width: 72px; }
+#h-mode.acro { color: #ffb347; }
+
+#h-hp { letter-spacing: 2px; }
+#h-hp.warn { color: #ffc14d; }
+#h-hp.crit { color: #ff5a4a; }

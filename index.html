@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drone — Champ de bataille</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+
+  <!-- Effet "retour vidéo" en vue FPV -->
+  <div id="fpv-overlay"><div id="crosshair"></div><div id="rec">● REC</div></div>
+
+  <div id="hud">
+    <div id="osd" class="osd">
+      <div><span class="lbl">ALT</span><span id="h-alt">0</span> m <span class="dim">sol</span></div>
+      <div><span class="lbl">ASL</span><span id="h-asl">0</span> m</div>
+      <div><span class="lbl">VIT</span><span id="h-spd">0</span> km/h</div>
+      <div><span class="lbl">V/S</span><span id="h-vs">0</span> m/s</div>
+      <div><span class="lbl">MODE</span><span id="h-mode">STAB</span> <span class="dim">incl. max</span> <span id="h-vmax">40°</span></div>
+      <div><span class="lbl">GAZ</span><span id="h-thr">0 %</span></div>
+      <div><span class="lbl">ÉTAT</span><span id="h-hp">■■■</span></div>
+      <div><span class="lbl">POS</span><span id="h-pos">0</span></div>
+      <div><span class="lbl">LIAIS.</span><span id="h-lq">100 %</span> <span id="h-lqbar" class="bars"></span></div>
+      <div><span class="lbl">BASE</span><span id="h-home">—</span></div>
+      <div><span class="lbl">DÉTRUITS</span><span id="h-score">0 vhc · 0 sld</span></div>
+      <div class="dim" id="h-view">VUE POURSUITE</div>
+      <div class="dim" id="h-fps"></div>
+    </div>
+    <canvas id="compass" width="360" height="34"></canvas>
+    <canvas id="minimap" width="200" height="200"></canvas>
+    <div id="help">
+      <b>Commandes</b>
+      <div><kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> se déplacer</div>
+      <div><kbd>Espace</kbd> / <kbd>↑</kbd> monter &nbsp; <kbd>Maj</kbd> / <kbd>↓</kbd> descendre</div>
+      <div><kbd>Souris</kbd> ou <kbd>←</kbd><kbd>→</kbd> ou <kbd>A</kbd><kbd>E</kbd> pivoter</div>
+      <div><kbd>M</kbd> mode de vol STAB / ACRO (manette : X) &nbsp; <kbd>Molette</kbd> inclinaison max</div>
+      <div> <kbd>V</kbd> vue poursuite / FPV</div>
+      <div><kbd>F</kbd> ou <kbd>clic gauche</kbd> déclencher la charge (manette : B)</div>
+      <div><kbd>Entrée</kbd> / <kbd>R</kbd> nouveau drone après un crash (manette : A)</div>
+      <div><kbd>H</kbd> masquer l'aide &nbsp; <kbd>G</kbd> occlusion ambiante &nbsp; Manette (mode 2)</div>
+    </div>
+  </div>
+
+  <div id="warn" class="hidden"></div>
+  <div id="status" class="hidden"><div class="title"></div><div class="sub"></div></div>
+
+  <div id="loading"><div>Génération du champ de bataille…</div></div>
+  <div id="start" class="hidden">
+    <div class="panel">
+      <h1>DRONE</h1>
+      <p>Reconnaissance — secteur Est</p>
+      <p class="hint">Cliquez pour piloter</p>
+      <p class="small">La souris est capturée pour orienter le drone. <kbd>Échap</kbd> pour la libérer.</p>
+      <p class="credits">Modèles 3D (CC BY 4.0, Sketchfab) : drone FPV — Kvasovich ; sacs de sable — Evan ;
+        hérisson tchèque — Kane Griffiths ; caisse de munitions — Geoffroy.Sainte.Catherine ;
+        soldat — abdlilah ben ; T-72B3 — Muhamad Mirza Arrafi ; BTR-80 et Oural-4320 — Brout ; épave de T-72B — lil_bentley.
+        Textures et ciel : Poly Haven (CC0).</p>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
