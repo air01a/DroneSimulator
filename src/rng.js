@@ -1,4 +1,5 @@
-// Aléatoire déterministe : le même monde est généré à chaque chargement.
+// Aléatoire déterministe : un terrain donné est généré à l'identique à chaque chargement.
+import { map } from './maps.js';
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -10,7 +11,7 @@ export function mulberry32(seed) {
   };
 }
 
-export const rand = mulberry32(1337);
+export const rand = mulberry32(map.seed);
 export const range = (a, b) => a + (b - a) * rand();
 export const pick = (arr) => arr[Math.floor(rand() * arr.length)];
 

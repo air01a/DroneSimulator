@@ -1,7 +1,9 @@
 // Liaison radio drone ↔ base : qualité du signal selon la distance à l'antenne, le relief qui
-// masque le drone et le brouillage ennemi (au nord de la ligne de front).
+// masque le drone et le brouillage ennemi (au nord de la ligne de front, et autour des stations de brouillage).
+// Un relais radio en vol offre un second chemin.
 import * as THREE from 'three';
 import { getHeight, frontZ, smoothstep, noise2 } from './terrain.js';
+import { relayJam } from './missionRules.js';
 
 const RANGE_START = 650;  // m : début de dégradation
 const RANGE_END = 1450;   // m : signal perdu
@@ -13,6 +15,7 @@ export class Link {
     this.antenna = antenna;  // Vector3
     this.quality = 1;        // 0..1 (affiché en %)
     this.jam = 0;            // part due au brouillage
+    this.via = null;         // relais utilisé, null : liaison directe
     this.masked = 0;         // part du trajet masquée par le relief
     this.low = 0;            // temps passé sous le seuil
     this.time = 0;
@@ -21,17 +24,14 @@ export class Link {
     this.rangeK = 1;         // portée relative selon le type de drone
   }
 
-  reset() { this.low = 0; this.lost = false; this.quality = 1; }
+  reset() { this.low = 0; this.lost = false; this.quality = 1; this.via = null; }
 
-  update(dt, pos) {
-    this.time += dt;
-    const a = this.antenna;
-    this.distance = a.distanceTo(pos);
+  // qualité (0..1) d'un tronçon émetteur a → récepteur pos : portée, puis relief qui masque le trajet
+  hop(a, pos, rangeK) {
+    const distance = a.distanceTo(pos);
+    const q = 1 - smoothstep(RANGE_START * rangeK, RANGE_END * rangeK, distance);
 
-    // 1. portée
-    let q = 1 - smoothstep(RANGE_START * this.rangeK, RANGE_END * this.rangeK, this.distance);
-
-    // 2. visibilité directe : le relief (et les haies, ~6 m) coupe-t-il la ligne antenne → drone ?
+    // visibilité directe : le relief (et les haies, ~6 m) coupe-t-il la ligne antenne → drone ?
     const N = 24;
     let blocked = 0;
     for (let i = 1; i < N; i++) {
@@ -39,19 +39,36 @@ export class Link {
       const x = a.x + (pos.x - a.x) * t, z = a.z + (pos.z - a.z) * t;
       const lineY = a.y + (pos.y - a.y) * t;
       // haies / maisons : ~3 m, sauf tout près des extrémités (le drone posé voit l'antenne)
-      const ends = Math.min(t, 1 - t) * this.distance;
+      const ends = Math.min(t, 1 - t) * distance;
       const ground = getHeight(x, z) + 3 * smoothstep(6, 40, ends);
       if (ground > lineY) blocked++;
     }
-    this.masked = blocked / (N - 1);
-    q *= 1 - 0.85 * Math.min(1, this.masked * 2.5);
+    const masked = blocked / (N - 1);
+    return { q: q * (1 - 0.85 * Math.min(1, masked * 2.5)), masked, distance };
+  }
 
-    // 3. brouillage ennemi au-delà de la ligne de front
-    const north = frontZ(pos.x) - pos.z; // > 0 : côté ennemi
-    this.jam = smoothstep(-40, 480, north) * 0.62; // les cibles sont 175 à 430 m au-delà du front
-    q -= this.jam;
+  // jamAt(p) : brouillage des stations de la mission au point p ; relays : relais radio en vol.
+  // Le drone utilise la meilleure liaison : directe, ou par un relais (limitée par le plus faible des deux tronçons).
+  update(dt, pos, jamAt = () => 0, relays = []) {
+    this.time += dt;
+    // brouillage ennemi au-delà de la ligne de front (les cibles sont 175 à 430 m plus loin), plus les stations
+    const jamOf = (p) => smoothstep(-40, 480, frontZ(p.x) - p.z) * 0.62 + jamAt(p);
+    const jam = jamOf(pos);
+    const direct = this.hop(this.antenna, pos, this.rangeK);
+    this.distance = direct.distance;
+    this.masked = direct.masked;
+    this.jam = jam;
+    this.via = null;
+    let q = direct.q - jam;
+    for (const r of relays) {
+      const up = this.hop(this.antenna, r.pos, r.cfg.range), down = this.hop(r.pos, pos, this.rangeK);
+      r.quality = Math.max(0, up.q - relayJam(jamOf(r.pos), up.distance));
+      const j = relayJam(jam, down.distance);
+      const qr = Math.min(r.quality, down.q - j);
+      if (qr > q) { q = qr; this.via = r; this.jam = j; this.masked = down.masked; }
+    }
 
-    // 4. petites fluctuations
+    // petites fluctuations
     q += 0.06 * noise2(this.time * 0.7, 0.3, 4.2) - 0.02;
 
     this.quality = THREE.MathUtils.clamp(q, 0, 1);

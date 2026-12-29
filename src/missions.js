@@ -2,36 +2,27 @@
 //  - radar de surveillance (type P-18 sur camion) caché dans une zone de recherche ;
 //  - batterie antiaérienne (deux ZU-23-2) qui tire sur le drone ;
 //  - batterie d'obusiers (trois D-30 sous filet) qui tire régulièrement vers les lignes amies.
-// Radar et obusier : modèles téléchargés (voir assets/README.md) ; ZU-23-2 procédural.
+//  - dépôt de munitions, station de brouillage, poste de commandement enterré ;
+//  - colonne blindée qui avance vers nos lignes (véhicules de targets.js).
+// Ordres de mission, nombre de drones et règles : missionRules.js.
+// Radar et obusier : modèles téléchargés (voir assets/README.md) ; les autres objectifs sont procéduraux.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getHeight, frontZ, trenchLines } from './terrain.js';
-import { camoNet } from './base.js';
+import { baseInfo, camoNet } from './base.js';
+import { MISSIONS, PHOTO, BUNKER_HP, boundProgress, fleetFor, fleetSize, jamming, usable } from './missionRules.js';
 import { WEAPONS } from './weapons.js';
 import { difficulty } from './difficulty.js';
+import { nearestTarget } from './relay.js';
+import { AirTarget } from './airTargets.js';
+import { fuze, sub } from './intercept.js';
+import { cooled, enemySight, spotSight } from './night.js';
+import { HEAT, makeHeat, ownHeat } from './sensors.js';
 
 const R = Math.random;
 const rr = (a, b) => a + (b - a) * R();
 const gauss = () => Math.sqrt(-2 * Math.log(1 - R())) * Math.cos(6.2832 * R());
 const angle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-
-export const MISSIONS = [
-  {
-    id: 'radar', name: 'Radar de surveillance',
-    brief: 'Un radar de veille aérienne guide les tirs antiaériens ennemis. Sa position exacte est inconnue : '
-      + 'fouillez la zone de recherche (cercle orange sur la carte), repérez-le — son antenne tourne — et détruisez-le.',
-  },
-  {
-    id: 'aa', name: 'Batterie antiaérienne',
-    brief: 'Deux canons ZU-23-2 protègent le secteur. Ils ouvrent le feu à plusieurs centaines de mètres : '
-      + 'approchez à basse altitude, à couvert du relief, et attaquez vite. Détruisez les deux pièces.',
-  },
-  {
-    id: 'arty', name: "Batterie d'artillerie",
-    brief: "Trois obusiers D-30 camouflés pilonnent nos positions. Leurs départs de coup trahissent la batterie : "
-      + 'trouvez-la dans la zone indiquée et détruisez les trois pièces (un impact direct par pièce).',
-  },
-];
 
 // ---------------------------------------------------------------- Modèles procéduraux
 
@@ -45,6 +36,7 @@ function materials() {
     tire: new THREE.MeshStandardMaterial({ color: 0x171717, roughness: 0.95, metalness: 0 }),
     wood: new THREE.MeshStandardMaterial({ color: 0x5f5138, roughness: 0.9, metalness: 0 }),
     earth: new THREE.MeshStandardMaterial({ color: 0x6b5a43, roughness: 1, metalness: 0 }),
+    concrete: new THREE.MeshStandardMaterial({ color: 0x85837a, roughness: 0.95, metalness: 0 }),
     burnt: new THREE.MeshStandardMaterial({ color: 0x2a221b, roughness: 0.95, metalness: 0.15 }),
   };
   return M;
@@ -175,6 +167,88 @@ function makeD30(src) {
   return { root, body, turret, st, net };
 }
 
+// Pile de munitions : caisses (modèle téléchargé) et obus debout, sous un filet
+function makeDepot(crate) {
+  const m = materials();
+  const root = new THREE.Group(), g = new THREE.Group();
+  for (let lvl = 0; lvl < 3; lvl++) {
+    for (let i = 0; i < 3; i++) {
+      for (let k = 0; k < 4 - lvl; k++) {
+        const c = new THREE.Mesh(crate.geometry, crate.material);
+        c.position.set((i - 1) * 1.05 + rr(-0.04, 0.04), lvl * crate.height, (k - (3 - lvl) / 2) * 0.55 - 0.6);
+        c.rotation.y = rr(-0.05, 0.05);
+        g.add(c);
+      }
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    for (let k = 0; k < 2; k++) {
+      cyl(g, m.olive, 0.075, 0.55, (i - 3.5) * 0.26, 0.28, 1.3 + k * 0.26);
+      cyl(g, m.metal, 0.045, 0.2, (i - 3.5) * 0.26, 0.65, 1.3 + k * 0.26);
+    }
+  }
+  const st = merged(g);
+  root.add(st);
+  const net = camoNet(new THREE.Matrix4(), 0, 0, 5.4, 4.8, 2.4);
+  root.add(net);
+  return { root, st, net };
+}
+
+// Station de brouillage : camion Oural (avant vers +x), abri technique et deux mâts d'antennes
+function makeJammer(truck) {
+  const m = materials();
+  const root = new THREE.Group(), body = truck.object.clone();
+  root.add(body);
+  const g = new THREE.Group();
+  box(g, m.green, 1.7, 1.3, 1.2, -1.2, 0.65, 3.2);   // groupe électrogène
+  cyl(g, m.dark, 0.06, 0.6, -1.7, 1.5, 3.2);
+  const st = merged(g);
+  root.add(st);
+  const mg = new THREE.Group();
+  for (const [x, z, h] of [[-4.6, 0.9, 8.5], [-4.6, -2.2, 7]]) {
+    cyl(mg, m.metal, 0.09, h, x, h / 2, z);
+    for (const a of [0, 2.09, 4.19]) { // panneaux rayonnants, en couronne
+      box(mg, m.olive, 0.12, 1.5, 0.55, x + Math.cos(a) * 0.4, h - 0.9, z - Math.sin(a) * 0.4, 0, a, 0);
+    }
+    for (let i = 0; i < 5; i++) box(mg, m.dark, 0.05, 0.05, 1.5 - i * 0.22, x, h + 0.1 + i * 0.22, z); // antenne log-périodique
+    cyl(mg, m.dark, 0.03, 1.2, x, h + 0.5, z);
+  }
+  const masts = merged(mg);
+  root.add(masts);
+  return { root, body, st, masts };
+}
+
+// Poste de commandement : abri bétonné sous une butte de terre, entrée vers +z local, antennes fouets
+function makeBunker() {
+  const m = materials();
+  const root = new THREE.Group();
+  const geo = new THREE.SphereGeometry(1, 36, 14, 0, Math.PI * 2, 0, Math.PI / 2);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const n = 1 + 0.05 * Math.sin(x * 7 + z * 5) + 0.04 * Math.sin(z * 11 - x * 6 + y * 4);
+    p.setXYZ(i, x * 5.6 * n, Math.pow(y, 0.8) * 2.3 * n - 0.1, Math.min(z * 4.6 * n, 3.1));
+  }
+  geo.computeVertexNormals();
+  const mound = new THREE.Mesh(geo, m.earth);
+  mound.castShadow = mound.receiveShadow = true;
+  root.add(mound);
+  const g = new THREE.Group();
+  box(g, m.concrete, 3.6, 0.35, 1.5, 0, 1.95, 3.5);          // dalle au-dessus de l'entrée
+  for (const x of [-1.6, 1.6]) box(g, m.concrete, 0.4, 1.8, 1.5, x, 0.9, 3.5);
+  box(g, m.dark, 2.8, 1.75, 0.1, 0, 0.9, 3.15);              // porte
+  for (let i = 0; i < 6; i++) cyl(g, m.wood, 0.14, 4.4, -1.5 + i * 0.6, 2.2, 0.4, Math.PI / 2); // rondins qui affleurent
+  const st = merged(g);
+  root.add(st);
+  const ag = new THREE.Group();
+  for (const [x, z, h] of [[-3.4, -1.2, 6.5], [3.2, -1.6, 5.2], [1.2, -2.6, 4.6]]) cyl(ag, m.metal, 0.05, h, x, h / 2, z);
+  box(ag, m.olive, 0.9, 0.06, 0.06, -3.4, 6.2, -1.2);
+  box(ag, m.olive, 0.06, 0.06, 0.9, -3.4, 5.8, -1.2);
+  const masts = merged(ag);
+  root.add(masts);
+  return { root, mound, st, masts };
+}
+
 // assombrit toutes les pièces d'un objet détruit
 const CHARRED = new WeakMap();
 function charred(mat) {
@@ -197,6 +271,22 @@ function burn(obj) {
 
 // ---------------------------------------------------------------- Objectifs
 
+// accord : « pile détruite », « canon détruit »
+export const agree = (name, word) => word + (/^(Pile|Station)/.test(name) ? 'e' : '');
+
+const ROUTE = { start: [400, 480], end: 170, cell: 6, max: 550 }; // distances au front (m), pas de la grille, longueur maximale
+
+// adoucit les angles d'une ligne brisée (coins coupés au quart), extrémités gardées
+function smooth(pts) {
+  const out = [pts[0]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [a, b] = [pts[i], pts[i + 1]];
+    out.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
 const ZU = { range: 900, rof: 0.032, mag: 100, aim: 0.006, lead: 0.22, size: 0.22, minPitch: -0.06, slew: 1.0 };
 
 class Objective {
@@ -205,6 +295,8 @@ class Objective {
     this.x = x; this.z = z; this.rot = rot;
     this.y = getHeight(x, z) - 0.05;
     this.alive = true; this.found = false;
+    this.hp = this.maxHp = 1;
+    this.steady = false; // point chaud permanent (groupe électrogène en marche)
     this.cols = [];
     this.scene = scene; this.colliders = colliders;
   }
@@ -237,6 +329,24 @@ class Objective {
     root.position.set(this.x, this.y, this.z);
     root.rotation.y = this.rot;
     this.scene.add(root);
+    this.setHeat(HEAT.parked);
+  }
+
+  // matériel tiède ; le filet et le talus restent à la température du sol
+  setHeat(base) {
+    this.heat = ownHeat(this.root, makeHeat(base), (m) => m.userData.noAO || m.material === materials().earth);
+  }
+
+  // point chaud (groupe électrogène, tubes), en coordonnées locales
+  hotSpot(lx, ly, lz, radius, temp) {
+    const c = Math.cos(this.rot), s = Math.sin(this.rot);
+    this.heat.spot.value.set(this.x + lx * c + lz * s, this.y + ly, this.z - lx * s + lz * c, radius);
+    this.heat.spotT.value = temp;
+  }
+
+  updateHeat(dt) {
+    if (!this.alive) this.heat.base.value = cooled(HEAT.wreckHot, HEAT.wreckCold, this.deadT += dt, 90);
+    else if (!this.steady) this.heat.spotT.value *= Math.exp(-dt / 25); // les tubes refroidissent après le tir
   }
 
   dispose() {
@@ -244,6 +354,46 @@ class Objective {
     for (const it of this.cols) it.off = true;
     this.colliders.dynamic = this.colliders.dynamic.filter((it) => !this.cols.includes(it));
   }
+}
+
+// Véhicule de targets.js suivi comme objectif : il avance par bonds le long de `path`, jusqu'à être endommagé.
+class VehicleObjective {
+  constructor(v, name, path, order) {
+    this.kind = 'vehicle'; this.name = name;
+    v.objective = true;
+    this.v = v; this.path = path; this.order = order;
+    this.found = false;
+    this.len = [0];
+    for (let i = 1; i < path.length; i++) this.len.push(this.len[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+    this.moveTo(0);
+  }
+
+  get alive() { return this.v.alive; }
+  get x() { return this.v.x; }
+  get y() { return this.v.y; }
+  get z() { return this.v.z; }
+  get mobile() { return this.v.alive && this.v.hp >= this.v.maxHp; }
+
+  at(s) {
+    const { len, path } = this;
+    let i = 1;
+    while (i < len.length - 1 && len[i] < s) i++;
+    const t = Math.min(1, Math.max(0, (s - len[i - 1]) / (len[i] - len[i - 1] || 1)));
+    return [path[i - 1][0] + (path[i][0] - path[i - 1][0]) * t, path[i - 1][1] + (path[i][1] - path[i - 1][1]) * t];
+  }
+
+  // k : part du trajet parcourue (0 à 1)
+  moveTo(k) {
+    if (k === this.k) return;
+    this.k = k;
+    const total = this.len[this.len.length - 1], s = k * total, v = this.v;
+    const [ax, az] = this.at(Math.max(0, s - 4)), [bx, bz] = this.at(Math.min(total, s + 4));
+    [v.x, v.z] = this.at(s);
+    v.rot = Math.atan2(-(bz - az), bx - ax); // avant du véhicule : +x local
+    v.place();
+  }
+
+  updateHeat() { /* géré par targets.js */ }
 }
 
 // le point p est-il visible depuis (x, y, z) ? (relief seulement)
@@ -267,38 +417,60 @@ export class Missions {
     this.crew = [];
     this.done = false;
     this.time = 0;
-    this.drones = 0;
-    this.zone = null;     // { x, z, r } : zone de recherche affichée sur la carte
+    this.stock = null;    // appareils disponibles par type, celui en service compris (null : illimité)
+    this.posted = 0;      // relais radio en poste (ni en stock, ni perdus)
+    this.total = 0;       // dotation de départ, tous types confondus
+    this.failed = '';     // raison de l'échec, vide tant que la mission continue
+    this.zones = [];      // { x, z, r } : zones de recherche affichées sur la carte
+    this.sensor = 'day';  // capteur par lequel le joueur regarde (portée de repérage la nuit)
     this.events = [];     // messages à afficher (repérage…)
   }
 
   clear() {
-    for (const o of this.objs) o.dispose();
+    for (const o of this.objs) if (o.kind === 'vehicle') this.targets.remove(o.v); else o.dispose();
     for (const s of this.crew) this.targets.soldiers.remove(s);
     this.objs = []; this.crew = [];
-    this.active = null; this.zone = null; this.done = false;
+    this.active = null; this.stock = null; this.zones = []; this.done = false; this.failed = ''; this.events = []; this.justDone = false;
   }
 
-  start(id) {
+  // fleet : appareils engagés (campagne) ; par défaut, la dotation de la mission
+  start(id, fleet = null) {
     this.clear();
     const def = MISSIONS.find((m) => m.id === id);
     if (!def) return;
     this.active = def;
     this.time = 0;
-    this.drones = 1;
+    this.fleet = fleet ?? fleetFor(def, difficulty.key); // figée pour toute la mission
+    this.stock = { ...this.fleet };
+    this.total = fleetSize(this.stock);
+    this.posted = 0;
     this[id]();
   }
 
-  // emplacement dégagé, plat, côté ennemi, loin des tranchées et des autres cibles
-  spot(minDepth, maxDepth, clear = 7) {
-    for (let k = 0; k < 600; k++) {
-      const x = rr(-620, 620);
-      const z = frontZ(x) - rr(minDepth, maxDepth);
+  // rien dans un rayon r ? La grille des obstacles se lit case par case : on sonde aussi autour du point.
+  isClear(x, z, r) {
+    const y = getHeight(x, z) + 1.5, d = r * 0.7;
+    return ![[0, 0], [d, d], [d, -d], [-d, d], [-d, -d]].some(([a, b]) => this.colliders.hit(x + a, y, z + b, r * 0.6));
+  }
+
+  // emplacement dégagé, plat, côté ennemi, loin des tranchées et des autres cibles.
+  // near { x, z, min, max } : à cette distance d'un point ; base : distance maximale à la base ; apart : aux autres objectifs
+  spot(minDepth, maxDepth, clear = 7, { near = null, base = Infinity, apart = 25 } = {}) {
+    for (let k = 0; k < 1500; k++) {
+      let x, z;
+      if (near) {
+        const a = R() * 6.28, d = rr(near.min, near.max);
+        x = near.x + Math.cos(a) * d; z = near.z + Math.sin(a) * d;
+      } else {
+        x = rr(-620, 620);
+        z = frontZ(x) - rr(minDepth, maxDepth);
+      }
       if (!this.targets.okSpot(x, z, minDepth)) continue;
-      const h = getHeight(x, z);
+      if (Math.hypot(x - baseInfo.pad.x, z - baseInfo.pad.z) > base) continue;
+      if (this.objs.some((o) => Math.hypot(o.x - x, o.z - z) < apart)) continue;
       const slope = Math.abs(getHeight(x + 5, z) - getHeight(x - 5, z)) + Math.abs(getHeight(x, z + 5) - getHeight(x, z - 5));
       if (slope > 1.2) continue;
-      if (this.colliders.hit(x, h + 1.5, z, clear)) continue;
+      if (!this.isClear(x, z, clear)) continue;
       if (this.targets.vehicles.some((v) => Math.hypot(v.x - x, v.z - z) < 40)) continue;
       let nearTrench = false;
       for (const l of trenchLines) for (const [tx, tz] of l) if (Math.abs(tx - x) < 12 && Math.abs(tz - z) < 12) nearTrench = true;
@@ -308,6 +480,12 @@ export class Missions {
     return null;
   }
 
+  // zone de recherche de rayon r, décalée de dmin à dmax par rapport au point p
+  addZone(p, dmin, dmax, r) {
+    const a = R() * 6.28, d = rr(dmin, dmax);
+    this.zones.push({ x: p[0] + Math.cos(a) * d, z: p[1] + Math.sin(a) * d, r });
+  }
+
   addCrew(x, z, n, r, brave) {
     for (let i = 0; i < n; i++) {
       const a = R() * 6.28, d = rr(r * 0.6, r);
@@ -315,100 +493,394 @@ export class Missions {
     }
   }
 
-  // ---- Mission 1 : radar caché dans une zone de recherche
-  radar() {
-    const p = this.spot(220, 520, 9) ?? [-200, -300];
+  // ---------------------------------------------------------------- Pose des objectifs
+
+  addRadar(p) {
     const o = new Objective('radar', 'Radar P-18', p[0], p[1], rr(0, 6.28), this.scene, this.colliders);
-    const parts = makeRadar(this.models.radar);
-    o.parts = parts;
-    o.place(parts.root);
+    o.parts = makeRadar(this.models.radar);
+    o.place(o.parts.root);
+    o.steady = true;
+    o.hotSpot(-1.0, 0.8, 3.0, 1.3, HEAT.engine); // groupe électrogène en marche
     o.addBox(3.7, 1.35, -1, 3.5);
     o.addBox(0.35, 0.35, 3.5, 7.8, -1.76, 0);
     o.head = o.addBox(1.3, 6.4, 5.6, 9.75, -1.76, 0); // antenne : grand axe selon z local au repos
     o.spin = R() * 6;
     this.objs.push(o);
     this.addCrew(p[0], p[1], 3, 9, true);
-    const a = R() * 6.28, d = rr(40, 110);
-    this.zone = { x: p[0] + Math.cos(a) * d, z: p[1] + Math.sin(a) * d, r: 180 };
   }
 
-  // ---- Mission 2 : deux canons ZU-23-2
+  addZU(x, z, name) {
+    const o = new Objective('zu', name, x, z, R() * 6.28, this.scene, this.colliders);
+    o.parts = makeZU();
+    o.place(o.parts.root);
+    o.addBox(1.1, 1.3, -1, 1.7);
+    o.yaw = Math.PI - o.rot + rr(-0.5, 0.5); // tourelle vers le sud (lignes amies), relative à l'affût
+    o.pitch = 0.3;
+    Object.assign(o, { react: -1, burst: 0, cool: 0, rof: 0, mag: ZU.mag, reload: 0, losT: 0, los: false, shots: 0, barrel: 0 });
+    this.objs.push(o);
+    this.addCrew(x, z, 2, 5, false);
+  }
+
+  addD30(x, z, name, i = 0) {
+    // tube vers le sud (-z local tourné de π)
+    const o = new Objective('d30', name, x, z, Math.PI + rr(-0.15, 0.15), this.scene, this.colliders);
+    o.parts = makeD30(this.models.d30);
+    o.place(o.parts.root);
+    o.addBox(1.25, 2.5, -1, 2.0, 0, -1.4);
+    o.addBox(3.2, 2.8, -1, 0.6, 0, 0.75);
+    o.next = 6 + i * 5 + R() * 10; // prochain départ de coup
+    o.recoil = 0;
+    this.objs.push(o);
+    this.addCrew(x, z, 2, 6, false);
+  }
+
+  addDepot(p, name, guards) {
+    const o = new Objective('depot', name, p[0], p[1], R() * 6.28, this.scene, this.colliders);
+    o.parts = makeDepot(this.models.crate);
+    o.place(o.parts.root);
+    o.addBox(1.6, 1.8, -1, 1.3);
+    this.objs.push(o);
+    this.addCrew(p[0], p[1], guards, 9, true);
+  }
+
+  // ---------------------------------------------------------------- Mises en place (une méthode par mission)
+
+  recon() {
+    const opts = { base: 850, apart: 150 };
+    const p1 = this.spot(200, 450, 9, opts) ?? [-200, -300];
+    this.addRadar(p1); this.addZone(p1, 20, 60, 110);
+    const p2 = this.spot(200, 450, 9, opts) ?? [0, -350];
+    this.addD30(p2[0], p2[1], 'Obusier D-30'); this.addZone(p2, 20, 60, 110);
+    const p3 = this.spot(200, 450, 7, opts) ?? [-350, -250];
+    this.addDepot(p3, 'Dépôt de munitions', 2); this.addZone(p3, 20, 60, 110);
+  }
+
+  radar() {
+    const p = this.spot(220, 520, 9) ?? [-200, -300];
+    this.addRadar(p);
+    this.addZone(p, 40, 110, 180);
+  }
+
+  depot() {
+    const p = this.spot(200, 420, 9) ?? [-150, -280];
+    this.addDepot(p, 'Pile de munitions n°1', 3);
+    for (const i of [2, 3]) {
+      const q = this.spot(170, 480, 6, { near: { x: p[0], z: p[1], min: 25, max: 60 }, apart: 22 }) ?? [p[0] + (i - 1) * 25, p[1]];
+      this.addDepot(q, `Pile de munitions n°${i}`, 2);
+    }
+    this.addZone(p, 15, 50, 120);
+  }
+
+  jammer() {
+    const p = this.spot(180, 300, 9, { base: 750 }) ?? [-250, -220];
+    this.addJammer(p, 'Station de brouillage');
+    this.addZone(p, 30, 90, 160);
+  }
+
+  blackout() {
+    const p = this.spot(230, 330, 9, { base: 800 }) ?? [-250, -250];
+    this.addJammer(p, 'Station de brouillage lourde', true);
+    const q = this.spot(200, 420, 9, { near: { x: p[0], z: p[1], min: 45, max: 110 }, apart: 40 }) ?? [p[0] + 50, p[1]];
+    this.addZU(q[0], q[1], 'Canon ZU-23-2');
+    this.addZone(p, 15, 50, 150);
+  }
+
+  addJammer(p, name, heavy = false) {
+    const o = new Objective('jammer', name, p[0], p[1], R() * 6.28, this.scene, this.colliders);
+    o.parts = makeJammer(this.models.vehicles.truck);
+    o.place(o.parts.root);
+    o.steady = true;
+    o.hotSpot(-1.2, 0.8, 3.2, 1.3, HEAT.engine);
+    o.addBox(3.9, 1.35, -1, 3);
+    o.addBox(0.9, 0.7, -1, 1.4, -1.2, 3.2);
+    o.addBox(0.4, 0.4, -1, 9, -4.6, 0.9);
+    o.addBox(0.4, 0.4, -1, 7.5, -4.6, -2.2);
+    o.heavy = heavy;
+    this.objs.push(o);
+    this.addCrew(p[0], p[1], 3, 9, true);
+  }
+
   aa() {
     const p = this.spot(180, 420, 12) ?? [-150, -250];
-    const face = Math.PI; // canons tournés vers le sud (lignes amies)
     for (let i = 0; i < 2; i++) {
       const a = R() * 6.28;
-      const x = p[0] + (i ? Math.cos(a) * 32 : 0), z = p[1] + (i ? Math.sin(a) * 32 : 0);
-      const o = new Objective('zu', `ZU-23-2 n°${i + 1}`, x, z, R() * 6.28, this.scene, this.colliders);
-      const parts = makeZU();
-      o.parts = parts;
-      o.place(parts.root);
-      o.addBox(1.1, 1.3, -1, 1.7);
-      o.yaw = face - o.rot + rr(-0.5, 0.5); // orientation de la tourelle, relative à l'affût
-      o.pitch = 0.3;
-      Object.assign(o, { react: -1, burst: 0, cool: 0, rof: 0, mag: ZU.mag, reload: 0, losT: 0, los: false, shots: 0, barrel: 0 });
-      this.objs.push(o);
-      this.addCrew(x, z, 2, 5, false);
+      this.addZU(p[0] + (i ? Math.cos(a) * 32 : 0), p[1] + (i ? Math.sin(a) * 32 : 0), `ZU-23-2 n°${i + 1}`);
     }
-    const a = R() * 6.28, d = rr(15, 50);
-    this.zone = { x: p[0] + Math.cos(a) * d, z: p[1] + Math.sin(a) * d, r: 110 };
+    this.addZone(p, 15, 50, 110);
   }
 
-  // ---- Mission 3 : trois obusiers D-30
   arty() {
     const p = this.spot(380, 600, 14) ?? [-100, -480];
     const dir = R() * 6.28;
     for (let i = 0; i < 3; i++) {
       const x = p[0] + Math.cos(dir) * (i - 1) * 28 + rr(-4, 4), z = p[1] + Math.sin(dir) * (i - 1) * 28 + rr(-4, 4);
-      // tube vers le sud (-z local tourné de π)
-      const o = new Objective('d30', `Obusier D-30 n°${i + 1}`, x, z, Math.PI + rr(-0.15, 0.15), this.scene, this.colliders);
-      const parts = makeD30(this.models.d30);
-      o.parts = parts;
-      o.place(parts.root);
-      o.addBox(1.25, 2.5, -1, 2.0, 0, -1.4);
-      o.addBox(3.2, 2.8, -1, 0.6, 0, 0.75);
-      o.next = 6 + i * 5 + R() * 10; // prochain départ de coup
-      o.recoil = 0;
-      this.objs.push(o);
-      this.addCrew(x, z, 2, 6, false);
+      this.addD30(x, z, `Obusier D-30 n°${i + 1}`, i);
     }
-    const a = R() * 6.28, d = rr(20, 70);
-    this.zone = { x: p[0] + Math.cos(a) * d, z: p[1] + Math.sin(a) * d, r: 150 };
+    this.addZone(p, 20, 70, 150);
+  }
+
+  bunker() {
+    const p = this.spot(220, 450, 9) ?? [-200, -300];
+    const o = new Objective('bunker', 'Poste de commandement', p[0], p[1], rr(-0.6, 0.6) + Math.PI, this.scene, this.colliders);
+    o.parts = makeBunker();
+    o.place(o.parts.root);
+    o.hp = o.maxHp = BUNKER_HP;
+    o.steady = true;
+    o.hotSpot(0, 1, 3.4, 1.2, 0.45); // air chaud qui sort par l'entrée
+    o.addBox(5.0, 3.0, -1, 1.1);
+    o.addBox(3.4, 2.4, 1.1, 2.1);
+    o.addBox(1.8, 0.75, -1, 2.15, 0, 3.5);
+    this.objs.push(o);
+    this.addCrew(p[0], p[1], 5, 11, true);
+    this.addZone(p, 30, 90, 160);
+  }
+
+  assault() {
+    const names = { tank: 'Char T-72B3', apc: 'Blindé BTR-80' };
+    const paths = this.routes(3);
+    ['tank', 'apc', 'apc'].forEach((type, i) => {
+      const [x, z] = paths[i][0];
+      const v = this.targets.addVehicle(type, x, z, 0);
+      v.running = true; v.heat.base.value = HEAT.running; v.heat.spotT.value = HEAT.engine;
+      this.objs.push(new VehicleObjective(v, names[type] + (i ? ` n°${i}` : ''), paths[i], i));
+    });
+    this.zones.push({ x: 0, z: 0, r: 130 }); // suit la colonne (update)
+  }
+
+  raid() {
+    const p = this.spot(230, 430, 12, { base: 850 }) ?? [-200, -300];
+    this.addZU(p[0], p[1], 'Canon ZU-23-2');
+    const near = { x: p[0], z: p[1], min: 45, max: 110 };
+    this.addRadar(this.spot(200, 520, 9, { near, apart: 40 }) ?? [p[0] + 50, p[1]]);
+    this.addDepot(this.spot(200, 520, 7, { near, apart: 40 }) ?? [p[0] - 50, p[1]], 'Pile de munitions', 2);
+    this.addZone(p, 15, 50, 150);
+  }
+
+  // drones d'observation en orbite au-dessus du front, à portée de la base
+  hunt() {
+    const { pad } = baseInfo;
+    for (let i = 0; i < 2; i++) {
+      // assez loin pour qu'il faille d'abord les rejoindre, et loin l'un de l'autre
+      let x, z, k = 0;
+      do { x = rr(-560, 560); z = frontZ(x) + rr(-120, 40); }
+      while (k++ < 200 && (Math.hypot(x - pad.x, z - pad.z) < 480 || Math.hypot(x - pad.x, z - pad.z) > 800 || this.objs.some((o) => Math.hypot(o.plan.orbit.x - x, o.plan.orbit.z - z) < 180)));
+      const orbit = { x, z, r: rr(110, 170), y: getHeight(x, z) + rr(110, 170), a: rr(0, 6.28), dir: R() < 0.5 ? 1 : -1 };
+      this.objs.push(new AirTarget(this.scene, `Observateur n°${i + 1}`, 27, { orbit }));
+    }
+  }
+
+  // drones d'attaque, l'un après l'autre, vers la tranchée amie de part et d'autre de la base
+  swarm() {
+    const { pad } = baseInfo;
+    for (let i = 0; i < 5; i++) {
+      const x = Math.max(-620, Math.min(620, pad.x + rr(-330, 330))), to = { x, z: frontZ(x) + rr(50, 90) };
+      const from = new THREE.Vector3(x + rr(-500, 500), Math.max(getHeight(x, to.z), 15) + rr(100, 150), to.z - 1500);
+      this.objs.push(new AirTarget(this.scene, `Drone d'attaque n°${i + 1}`, 36, { from, to, delay: 5 + i * 36 }));
+    }
+  }
+
+  // drones ennemis en vol
+  get air() { return this.objs.filter((o) => o.kind === 'air' && o.airborne); }
+
+  updateAir(dt) {
+    for (const o of this.objs) {
+      if (o.kind !== 'air') continue;
+      const e = o.update(this.done || this.failed ? (o.alive ? 0 : dt) : dt);
+      if (!e) continue;
+      this.effects.explode(o.pos.clone(), false, e === 'impact' ? 1.8 : 0.5);
+      if (e === 'impact') this.effects.shockwave(o.x, o.z, getHeight(o.x, o.z), 14);
+      if (e === 'impact') this.events.push("DRONE D'ATTAQUE PASSÉ");
+    }
+    const { leaks } = this.active;
+    if (leaks === undefined || this.done || this.failed) return;
+    if (this.objs.filter((o) => o.leaked).length > leaks) this.fail("trop de drones d'attaque sont passés");
+    else if (this.objs.every((o) => !o.alive)) { this.done = true; this.justDone = true; } // le dernier est passé, mais c'est assez
+  }
+
+  // fusée de proximité ou collision : drone ennemi au plus près de `drone` pendant dt ; renvoie le point d'explosion
+  proximity(drone, dt, r) {
+    for (const o of this.air) {
+      const m = fuze(sub(drone.pos, o.pos), sub(drone.vel, o.vel), dt, r);
+      if (m) return o.pos.clone().add(m);
+    }
+    return null;
+  }
+
+  // ---- Itinéraires de la colonne blindée : du fond du dispositif jusqu'à ROUTE.end mètres du front, en contournant
+  // les obstacles (plus court chemin sur une grille), un par véhicule
+  routes(n) {
+    let best = [];
+    for (let k = 0; k < 40 && best.length < n; k++) {
+      const p = this.spot(ROUTE.start[0], ROUTE.start[1], 6);
+      if (!p) break;
+      const out = [];
+      for (let i = 0; i < n + 2 && out.length < n; i++) {
+        const from = i ? this.spot(ROUTE.start[0] - 40, ROUTE.start[1] + 60, 6, { near: { x: p[0], z: p[1], min: 20, max: 70 } }) : p;
+        if (!from || out.some((r) => Math.hypot(r[0][0] - from[0], r[0][1] - from[1]) < 18)) continue;
+        const r = this.route(from, out);
+        if (r) out.push(r);
+        else if (!i) break; // zone enclavée : on cherche ailleurs
+      }
+      if (out.length > best.length) best = out;
+    }
+    this.routesFound = best.length; // mise au point
+    // aucun passage : lignes droites, plutôt que pas de mission
+    while (best.length < n) {
+      const x = -150 + best.length * 35;
+      best.push([[x, frontZ(x) - ROUTE.start[0]], [x, frontZ(x) - ROUTE.end]]);
+    }
+    return best;
+  }
+
+  route([x0, z0], others) {
+    const C = ROUTE.cell, id = (i, j) => (i + 200) * 1000 + j + 200;
+    const roads = this.targets.convoys.map((c) => c.road);
+    const cells = new Map(); // coût d'une case, 0 : infranchissable
+    const costAt = (i, j) => {
+      const key = id(i, j);
+      if (cells.has(key)) return cells.get(key);
+      const x = x0 + i * C, z = z0 + j * C;
+      let c = this.targets.okSpot(x, z, ROUTE.end - C) && this.isClear(x, z, 3.5) ? 1 : 0;
+      if (c && others.some((r) => r.some(([a, b]) => Math.hypot(a - x, b - z) < 16))) c += 5;    // pas sur l'itinéraire d'un autre
+      if (c && roads.some((r) => Math.abs((x - r.p0[0]) * r.dir[1] - (z - r.p0[1]) * r.dir[0]) < 9)) c += 2; // traverser les routes de convoi, sans les suivre
+      cells.set(key, c);
+      return c;
+    };
+    const open = [{ i: 0, j: 0, g: 0, len: 0, from: null }], seen = new Set();
+    while (open.length) {
+      let m = 0;
+      for (let k = 1; k < open.length; k++) if (open[k].g < open[m].g) m = k;
+      const n = open[m];
+      open[m] = open[open.length - 1]; open.pop();
+      if (seen.has(id(n.i, n.j))) continue;
+      seen.add(id(n.i, n.j));
+      const x = x0 + n.i * C, z = z0 + n.j * C, h = getHeight(x, z);
+      if (frontZ(x) - z <= ROUTE.end) {
+        const pts = [];
+        for (let q = n; q; q = q.from) pts.unshift([x0 + q.i * C, z0 + q.j * C]);
+        return smooth(smooth(pts));
+      }
+      for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) {
+          if (!di && !dj) continue;
+          const i = n.i + di, j = n.j + dj;
+          if (seen.has(id(i, j))) continue;
+          const c = costAt(i, j);
+          if (!c) continue;
+          const d = Math.hypot(di, dj) * C, slope = Math.abs(getHeight(x0 + i * C, z0 + j * C) - h) / d;
+          if (slope > 0.3) continue;
+          if (n.len + d < ROUTE.max) open.push({ i, j, g: n.g + d * (c + slope * 3), len: n.len + d, from: n });
+        }
+      }
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------- Mise à jour
 
-  update(dt, drone) {
+  update(dt, drone, relays = []) {
     const ev = { hits: 0 };
     if (!this.active) return ev;
-    if (!this.done) this.time += dt;
+    if (!this.done && !this.failed) this.time += dt;
+    if (this.active.id === 'assault') this.advance();
+    this.updateAir(dt);
+    if (this.active.limit && this.time >= this.active.limit && this.objs.some((o) => (o.kind === 'vehicle' ? o.mobile : o.alive))) this.fail(this.active.late);
     const gun = this.targets.gun;
     for (const o of this.objs) {
+      o.updateHeat(dt);
       if (o.kind === 'radar' && o.alive) {
         o.spin += dt * 0.65; // 6 tr/min
         o.parts.head.rotation.y = o.spin;
         const a = o.rot + o.spin;
         o.head.c = Math.cos(a); o.head.s = Math.sin(a);
       }
-      if (o.kind === 'zu') this.zuUpdate(o, dt, drone, gun, ev);
+      if (o.kind === 'zu') {
+        const aim = nearestTarget(o.x, o.z, drone, relays);
+        this.zuUpdate(o, dt, aim, gun, aim === drone ? ev : aim.fire);
+      }
       if (o.kind === 'd30') this.d30Update(o, dt);
       // repérage : objectif vu de près par la caméra du drone
-      if (!o.found && o.alive && drone.alive) {
+      if (this.active.recon) this.watch(o, dt, drone);
+      else if (!o.found && o.alive && drone.alive) {
         o.seeT = (o.seeT ?? 0) - dt;
         if (o.seeT <= 0) {
           o.seeT = 0.3;
           const d = Math.hypot(drone.pos.x - o.x, drone.pos.z - o.z);
-          if (d < (o.kind === 'radar' ? 230 : 260) && sees(o.x, o.y + 3, o.z, drone.pos)) this.spotted(o);
+          if (d < (o.kind === 'radar' ? 230 : 260) * (drone.cfg.recon?.spot ?? 1) * spotSight(this.sensor) && sees(o.x, o.y + 3, o.z, drone.pos)) this.spotted(o);
         }
       }
     }
     return ev;
   }
 
+  // assaut : la colonne progresse avec le temps ; un véhicule endommagé reste sur place
+  advance() {
+    const { limit } = this.active;
+    const alive = this.objs.filter((o) => o.alive);
+    for (const o of this.objs) {
+      const go = o.mobile && !this.failed;
+      if (go) o.moveTo(boundProgress(this.time, limit, o.order));
+      o.v.running = go;
+    }
+    if (alive.length) {
+      this.zones[0].x = alive.reduce((a, o) => a + o.x, 0) / alive.length;
+      this.zones[0].z = alive.reduce((a, o) => a + o.z, 0) / alive.length;
+    }
+  }
+
+  // temps restant avant l'assaut (s), null si la mission n'est pas chronométrée ou la colonne arrêtée
+  get remaining() {
+    if (!this.active?.limit || this.done || this.failed || !this.objs.some((o) => (o.kind === 'vehicle' ? o.mobile : o.alive))) return null;
+    return Math.max(0, this.active.limit - this.time);
+  }
+
+  // reconnaissance : un site observé assez longtemps et d'assez près est « filmé »
+  watch(o, dt, drone) {
+    if (o.filmed || o.sent || !o.alive || this.failed || drone.state !== 'flying') return;
+    o.seeT = (o.seeT ?? 0) - dt;
+    if (o.seeT <= 0) {
+      o.seeT = 0.2;
+      const d = Math.hypot(drone.pos.x - o.x, drone.pos.y - o.y, drone.pos.z - o.z);
+      o.inView = d < (drone.cfg.recon?.photo ?? PHOTO.range) * spotSight(this.sensor) && sees(o.x, o.y + 3, o.z, drone.pos);
+      if (o.inView && !o.found) this.spotted(o);
+    }
+    if (!o.inView) { o.watched = 0; return; }
+    o.watched = (o.watched ?? 0) + dt;
+    if (o.watched >= PHOTO.time) {
+      o.filmed = true;
+      this.events.push(this.objs.every((q) => q.filmed || q.sent) ? 'SITES FILMÉS — RETOUR À LA BASE' : `${o.name.toUpperCase()} FILMÉ`);
+    }
+  }
+
+  // drone posé à la base : les images sont transmises. Vrai si cela vient de terminer la mission.
+  deliver() {
+    if (!this.active?.recon || this.done || this.failed) return false;
+    for (const o of this.objs) if (o.filmed) { o.filmed = false; o.sent = true; }
+    this.done = this.objs.every((o) => o.sent);
+    return this.done;
+  }
+
+  // drone perdu : retiré de la dotation, avec les images qu'il transportait. À appeler avant le bilan de l'explosion.
+  droneLost(type) {
+    if (this.active && !this.done && !this.failed) this.stock[type] = Math.max(0, this.stock[type] - 1);
+    for (const o of this.objs) { o.filmed = false; o.watched = 0; }
+  }
+
+  fail(reason) {
+    if (this.active && !this.done && !this.failed) this.failed = reason;
+  }
+
+  // brouillage supplémentaire de la liaison radio au point p
+  jam(p) {
+    let j = 0;
+    for (const o of this.objs) if (o.kind === 'jammer' && o.alive) j = Math.max(j, jamming(Math.hypot(p.x - o.x, p.y - o.y, p.z - o.z), o.heavy));
+    return j;
+  }
+
   spotted(o) {
     if (o.found) return;
     o.found = true;
-    this.events.push(`${o.name.toUpperCase()} REPÉRÉ`);
+    this.events.push(`${o.name} ${agree(o.name, 'repéré')}`.toUpperCase());
   }
 
   zuUpdate(o, dt, drone, gun, ev) {
@@ -417,7 +889,7 @@ export class Missions {
     const pivot = new THREE.Vector3(o.x, o.y + 1.24, o.z);
     const dx = drone.pos.x - o.x, dz = drone.pos.z - o.z, dy = drone.pos.y - pivot.y;
     const dh = Math.hypot(dx, dz), d = Math.hypot(dh, dy);
-    let engage = drone.state === 'flying' && d < ZU.range * difficulty.range;
+    let engage = drone.state === 'flying' && d < ZU.range * difficulty.range * enemySight();
     if (engage) {
       o.losT -= dt;
       if (o.losT <= 0) { o.losT = 0.3; o.los = sees(pivot.x, pivot.y + 0.3, pivot.z, drone.pos, 30); }
@@ -472,6 +944,8 @@ export class Missions {
       to.add(off);
     }
     gun.shot(muzzle, to, o.shots++ % 2 === 0, 2.2);
+    o.heat.spot.value.set(muzzle.x, muzzle.y, muzzle.z, 1.6);
+    o.heat.spotT.value = Math.min(1.2, o.heat.spotT.value + 0.04);
   }
 
   d30Update(o, dt) {
@@ -485,6 +959,8 @@ export class Missions {
     const t = o.parts.turret;
     t.updateWorldMatrix(true, false);
     const muzzle = D30_MUZZLE.clone().applyMatrix4(t.matrixWorld);
+    o.heat.spot.value.set(muzzle.x, muzzle.y, muzzle.z, 2.2);
+    o.heat.spotT.value = 1;
     this.effects.explode(muzzle, false, 0.65);
     this.effects.sparks.burst(muzzle, 30, 14);
     this.effects.shockwave(o.x, o.z, o.y, 9);
@@ -492,19 +968,34 @@ export class Missions {
 
   // ---------------------------------------------------------------- Explosion du drone
 
-  // renvoie les noms des objectifs détruits par une explosion en p
+  // renvoie { destroyed, damaged } : objectifs détruits (noms) et endommagés ({ name, left }) par une explosion en p.
+  // À appeler après targets.blast(), qui traite les véhicules.
   blast(p, obstacle, w = WEAPONS.charge) {
-    const out = [];
+    const out = { destroyed: [], damaged: [] };
     if (!this.active) return out;
     for (const o of this.objs) {
-      if (!o.alive) continue;
-      const contact = obstacle?.owner === o || o.distance(p) < 0.6;
-      const reach = w.obj * (o.kind === 'd30' ? 0.72 : 1);
-      if (!contact && o.distance(p) > reach) continue;
+      if (!o.alive || o.kind === 'vehicle') continue;
+      const d = o.distance(p);
+      if (o.kind === 'air') {
+        if (d > (w.air ?? w.obj)) continue;
+        o.shootDown();
+        this.effects.sparks.burst(o.pos, 60, 16);
+        out.destroyed.push(o.name);
+        continue;
+      }
+      const contact = obstacle?.owner === o || d < 0.6;
+      if (o.kind === 'bunker') {
+        if (!contact) continue;
+        o.hp -= w.contact;
+        o.found = true;
+        if (o.hp > 0.01) { out.damaged.push({ name: o.name, left: o.hp / o.maxHp }); continue; }
+      } else if (!contact && d > w.obj * (o.kind === 'd30' ? 0.72 : 1)) continue;
       this.destroy(o);
-      out.push(o.name);
+      out.destroyed.push(o.name);
     }
-    if (out.length && !this.done && this.objs.every((o) => !o.alive)) this.done = true;
+    if (this.active.recon) {
+      if (out.destroyed.length) this.fail('un site à observer a été détruit');
+    } else if (!this.failed && this.objs.every((o) => !o.alive)) this.done = true; // les drones passés sont comptés par updateAir
     return out;
   }
 
@@ -543,13 +1034,74 @@ export class Missions {
       p.root.remove(p.net);
       p.turret.rotation.set(-0.06, 0.2, 0.18);
       fx.vehicleBlast({ x: o.x, y: o.y, z: o.z, h: 1.6, hl: 2.2, hw: 1.6, rot: o.rot }, 'truck');
+    } else if (o.kind === 'depot') {
+      // toute la pile saute, puis des munitions détonent pendant une quinzaine de secondes
+      p.root.remove(p.net);
+      burn(p.root);
+      p.st.scale.set(1.25, 0.3, 1.25);
+      o.cols[0].y1 = o.y + 0.4;
+      const c = new THREE.Vector3(o.x, o.y + 0.8, o.z);
+      fx.explode(c, false, 2.8);
+      fx.sparks.burst(c, 160, 26);
+      fx.shockwave(o.x, o.z, o.y, 26);
+      for (let i = 0; i < 12; i++) {
+        fx.timers.push({ t: 0.4 + R() * R() * 15, fn: () => {
+          const q = c.clone().add(new THREE.Vector3(rr(-2.5, 2.5), rr(0, 1), rr(-2.5, 2.5)));
+          fx.explode(q, false, rr(0.4, 1));
+          fx.sparks.burst(q, 50, 18);
+        } });
+      }
+      fx.addFire({ x: o.x, y: o.y + 0.3, z: o.z, scale: 1, fire: true });
+    } else if (o.kind === 'jammer') {
+      burn(p.root);
+      p.masts.rotation.z = 1.2; // les mâts s'abattent
+      p.masts.position.set(-2.5, 4.4, 0);
+      for (const it of o.cols.slice(2)) it.off = true;
+      fx.vehicleBlast({ x: o.x, y: o.y, z: o.z, h: 3, hl: 3.7, hw: 1.35, rot: o.rot }, 'truck');
+    } else if (o.kind === 'bunker') {
+      burn(p.root);
+      p.root.remove(p.masts);
+      p.mound.scale.y = 0.6; // le toit s'effondre
+      p.st.position.y = -0.7;
+      o.cols[1].off = true;
+      const c = new THREE.Vector3(o.x, o.y + 1.5, o.z);
+      fx.explode(c, false, 2.4);
+      fx.sparks.burst(c, 100, 18);
+      fx.shockwave(o.x, o.z, o.y, 20);
+      fx.addFire({ x: o.x, y: o.y + 1, z: o.z, scale: 0.8, fire: true });
     }
+    o.setHeat(HEAT.wreckHot); // après burn(), qui remplace les matériaux
+    o.deadT = 0;
   }
 
-  // un nouveau drone est sorti de la base
-  newDrone() { if (this.active && !this.done) this.drones++; }
+  // appareils limités ? (ni en vol libre, ni après une victoire)
+  get limited() { return !!this.active && !this.done; }
+  available(type) { return this.limited ? this.stock[type] : Infinity; }
+  get left() { return this.limited ? fleetSize(this.stock) : Infinity; }
+  get lost() { return this.total - this.posted - fleetSize(this.stock); }
+  get stuck() { return this.limited && usable(this.active, this.stock) === 0; } // plus rien pour finir la mission
+
+  // relais radio mis en poste, puis éventuellement abattu
+  relayPosted() { if (this.limited) { this.stock.relay--; this.posted++; } }
+  relayLost() { this.posted = Math.max(0, this.posted - 1); }
+
+  // état d'un objectif, pour l'ordre de mission
+  describe(o) {
+    if (o.kind === 'air') {
+      if (o.leaked) return 'passé';
+      if (!o.alive) return 'abattu';
+      return o.delay > 0 ? 'attendu' : o.plan.to ? `impact dans ${Math.ceil(o.left / o.speed / 5) * 5} s` : 'en vol';
+    }
+    if (this.active.recon) return !o.alive ? agree(o.name, 'détruit') : o.sent ? 'images transmises' : o.filmed ? 'filmé, à rapporter' : o.found ? 'repéré' : 'à filmer';
+    if (!o.alive) return agree(o.name, 'détruit');
+    if (!o.found) return 'position inconnue';
+    if (o.kind === 'vehicle' && !o.mobile) return 'immobilisé';
+    return o.hp < o.maxHp ? `repéré, structure ${Math.round((o.hp / o.maxHp) * 100)} %` : agree(o.name, 'repéré');
+  }
+
+  complete(o) { return this.active.recon ? !!o.sent : !o.alive && !o.leaked; }
 
   get progress() {
-    return { n: this.objs.filter((o) => !o.alive).length, total: this.objs.length };
+    return { n: this.objs.filter((o) => this.complete(o)).length, total: this.objs.length };
   }
 }

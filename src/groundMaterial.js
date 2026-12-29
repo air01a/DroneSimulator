@@ -1,6 +1,7 @@
 // Matériau du sol : mélange de 6 textures photo selon des poids par sommet,
 // teinté par la couleur des parcelles, avec cartes de normales et anti-répétition.
 import * as THREE from 'three';
+import { patchSensor } from './sensors.js';
 
 export function makeGroundMaterial({ albedo, normal, means }) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
@@ -74,6 +75,7 @@ export function makeGroundMaterial({ albedo, normal, means }) {
           nW = normalize(nW + (T * groundN.x + B * groundN.y) * 0.9);
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
         }`);
+    patchSensor(mat, shader);
   };
   mat.customProgramCacheKey = () => 'ground-v1';
   return mat;

@@ -8,6 +8,7 @@ import {
 } from './terrain.js';
 import { VEHICLE_SIZE } from './props.js';
 import { Gunfire } from './gunfire.js';
+import { nearestTarget } from './relay.js';
 
 const R = mulberry32(4242); // générateur propre : n'altère pas le reste du monde
 const rr = (a, b) => a + (b - a) * R();
@@ -15,6 +16,8 @@ const enemyDepth = (x, z) => frontZ(x) - z; // > 0 : côté ennemi
 
 import { WEAPONS } from './weapons.js';
 import { difficulty } from './difficulty.js';
+import { enemySight, spotSight, cooled } from './night.js';
+import { HEAT, makeHeat, ownHeat } from './sensors.js';
 // solidité : nombre d'impacts directs de drone (un impact sur le toit / le compartiment moteur compte double)
 export const ARMOR = { tank: 3, apc: 2, truck: 1 };
 
@@ -60,6 +63,7 @@ class Soldiers {
       });
       this.scene.add(o);
       s.obj = o;
+      s.heat = ownHeat(o, makeHeat(HEAT.soldier));
       s.mixer = new THREE.AnimationMixer(o);
       s.actions = {};
       for (const [k, clip] of Object.entries(model.clips)) s.actions[k] = s.mixer.clipAction(clip);
@@ -101,12 +105,14 @@ class Soldiers {
     s.anim = name;
   }
 
-  update(dt, drone, camPos, gun) {
+  update(dt, drone, camPos, gun, relays = []) {
     const ev = { hits: 0 };
     for (const s of this.list) {
       s.engaged = false;
+      if (!s.alive) s.heat.base.value = cooled(HEAT.soldier, HEAT.corpse, s.deadT += dt, 60); // le corps refroidit
       if (s.alive) {
-        if (this.combat(s, dt, drone, gun, ev)) s.engaged = true;
+        const aim = relays.length ? nearestTarget(s.x, s.z, drone, relays) : drone;
+        if (this.combat(s, dt, aim, gun, aim === drone ? ev : aim.fire)) s.engaged = true;
         else {
           this.behave(s, dt, drone);
           this.setAnim(s, s.speed < 0.35 ? 'idle' : s.speed < 2.6 ? 'walk' : 'run');
@@ -149,7 +155,7 @@ class Soldiers {
     const eye = getHeight(s.x, s.z) + 1.45;
     const dx = drone.pos.x - s.x, dz = drone.pos.z - s.z, dy = drone.pos.y - eye;
     const dh = Math.hypot(dx, dz), d = Math.hypot(dh, dy);
-    if (d > FIRE.range * difficulty.range || dh < 7) { s.react = -1; return false; } // trop près : il se jette à couvert (behave)
+    if (d > FIRE.range * difficulty.range * enemySight() || dh < 7) { s.react = -1; return false; } // trop près : il se jette à couvert (behave)
     s.losT -= dt;
     if (s.losT <= 0) { s.losT = 0.25 + R() * 0.2; s.los = this.sees(s.x, eye, s.z, drone.pos); }
     if (!s.los) { s.react = -1; return false; }
@@ -252,6 +258,7 @@ class Soldiers {
     // face à l'explosion, il tombe en arrière, donc à l'opposé du souffle
     s.yaw = Math.atan2(s.x - from.x, s.z - from.z);
     s.dead = true;
+    s.deadT = 0;
     s.speed = 0;
     this.setAnim(s, 'death', 0.15);
   }
@@ -269,6 +276,8 @@ class Vehicle {
     this.alive = true;
     this.mesh = this.model.object.clone();
     this.mesh.rotation.order = 'YZX';
+    this.heat = ownHeat(this.mesh, makeHeat(HEAT.parked));
+    this.heat.spotT.value = HEAT.engineParked;
     scene.add(this.mesh);
     this.scene = scene;
     const [hl, hw] = VEHICLE_SIZE[type];
@@ -289,8 +298,20 @@ class Vehicle {
     this.mesh.position.set(this.x, y, this.z);
     const cl = (v) => Math.max(-0.22, Math.min(0.22, v)); // les chenilles « enjambent » tranchées et cratères
     this.mesh.rotation.set(cl(Math.atan2(hm - hp, 2 * hw)), this.rot, cl(Math.atan2(hf - hb, 1.6 * hl)));
+    // moteur : à l'avant sur le camion, à l'arrière sur les blindés
+    const e = this.type === 'truck' ? 0.7 : -0.65;
+    this.heat.spot.value.set(this.x + c * hl * e, y + this.size.h * 0.5, this.z - s * hl * e, 1.5);
     const col = this.collider;
     col.x = this.x; col.z = this.z; col.c = c; col.s = s; col.y0 = y - 1; col.y1 = y + this.size.h;
+  }
+
+  // température : moteur en marche, ou épave qui refroidit
+  updateHeat(dt) {
+    const h = this.heat;
+    if (!this.alive) { h.base.value = cooled(HEAT.wreckHot, HEAT.wreckCold, this.deadT += dt, 90); return; }
+    const k = Math.min(1, dt / 40); // chauffe et refroidit lentement
+    h.base.value += ((this.running ? HEAT.running : HEAT.parked) - h.base.value) * k;
+    h.spotT.value += ((this.running ? HEAT.engine : HEAT.engineParked) - h.spotT.value) * k;
   }
 
   // distance de p à la caisse du véhicule
@@ -312,6 +333,8 @@ class Vehicle {
     burnt.rotation.copy(this.mesh.rotation);
     this.scene.remove(this.mesh);
     this.mesh = burnt;
+    this.heat = ownHeat(burnt, makeHeat(HEAT.wreckHot));
+    this.deadT = 0;
     this.scene.add(burnt);
   }
 }
@@ -320,6 +343,7 @@ class Vehicle {
 class Convoy {
   constructor(vehicles, road) {
     this.vehicles = vehicles;
+    for (const v of vehicles) { v.running = true; v.heat.base.value = HEAT.running; v.heat.spotT.value = HEAT.engine; }
     this.road = road;         // { p0: [x, z], dir: [dx, dz], t0, t1 }
     this.s = (road.t0 + road.t1) / 2;
     this.dir = 1;
@@ -335,7 +359,11 @@ class Convoy {
 
   update(dt) {
     if (this.halted) return;
-    if (this.vehicles.some((v) => !v.alive || v.hp < v.maxHp)) { this.halted = true; return; } // attaqué : le convoi s'arrête
+    if (this.vehicles.some((v) => !v.alive || v.hp < v.maxHp)) {
+      this.halted = true;
+      for (const v of this.vehicles) v.running = false;
+      return; // attaqué : le convoi s'arrête
+    }
     const r = this.road;
     const half = ((this.vehicles.length - 1) / 2) * this.spacing;
     const target = this.baseYaw + (this.dir < 0 ? Math.PI : 0);
@@ -396,6 +424,7 @@ export class Targets {
       const x = rr(-650, 650), z = frontZ(x) - rr(175, 430);
       if (!this.okSpot(x, z)) continue;
       if (this.vehicles.some((v) => Math.hypot(v.x - x, v.z - z) < 40)) continue;
+      if (this.colliders.hit(x, getHeight(x, z) + 1.5, z, 4)) continue; // pas dans un tronc
       const v = new Vehicle(this.scene, this.colliders, { ...this.models.vehicles, wrecks: this.models.wrecks }, types[Math.floor(R() * types.length)], x, z, R() * 6.28);
       this.vehicles.push(v);
       n++;
@@ -454,9 +483,36 @@ export class Targets {
     }
   }
 
-  update(dt, drone, camPos) {
+  // véhicule ajouté en cours de partie (objectif de mission), retiré par remove()
+  addVehicle(type, x, z, rot) {
+    const v = new Vehicle(this.scene, this.colliders, { ...this.models.vehicles, wrecks: this.models.wrecks }, type, x, z, rot);
+    this.vehicles.push(v);
+    return v;
+  }
+
+  remove(v) {
+    this.scene.remove(v.mesh);
+    v.collider.off = true;
+    this.colliders.dynamic = this.colliders.dynamic.filter((it) => it !== v.collider);
+    this.vehicles = this.vehicles.filter((o) => o !== v);
+  }
+
+  // drone de reconnaissance : les véhicules vus de loin restent marqués sur la carte (v.seen : dernière position connue)
+  observe(dt, drone, sensor) {
+    this.obsT = (this.obsT ?? 0) - dt;
+    if (!drone.cfg.recon || drone.state !== 'flying' || this.obsT > 0) return;
+    this.obsT = 0.3;
+    const range = 260 * drone.cfg.recon.spot * spotSight(sensor);
+    for (const v of this.vehicles) {
+      if (!v.alive || Math.hypot(v.x - drone.pos.x, v.z - drone.pos.z) > range) continue;
+      if (this.soldiers.sees(v.x, v.y + 2, v.z, drone.pos)) v.seen = { x: v.x, z: v.z };
+    }
+  }
+
+  update(dt, drone, camPos, relays = []) {
     for (const c of this.convoys) c.update(dt);
-    const ev = this.soldiers.update(dt, drone, camPos, this.gun);
+    for (const v of this.vehicles) v.updateHeat(dt);
+    const ev = this.soldiers.update(dt, drone, camPos, this.gun, relays);
     this.pending = this.pending.filter((p) => {
       p.t -= dt;
       if (p.t > 0) return true;

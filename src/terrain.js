@@ -1,8 +1,10 @@
 // Génération du terrain : relief, rivière, parcelles, routes, ligne de front,
 // tranchées et cratères. Tout est procédural et déterministe.
 import * as THREE from 'three';
+import { HEAT, setHeat } from './sensors.js';
 import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
 import { rand, range, gauss, hash2 } from './rng.js';
+import { map } from './maps.js';
 
 export const HALF = 800;              // demi-taille de la zone détaillée (m)
 export const SEG = 640;               // subdivisions de la zone détaillée
@@ -24,17 +26,23 @@ const lerp = (a, b, t) => a + (b - a) * t;
 
 // ---------------------------------------------------------------- Géographie
 
-// Rivière orientée nord-sud
-export const riverX = (z) => -280 + 110 * Math.sin(z / 330 + 0.4) + 45 * Math.sin(z / 110 + 1.3);
-export const riverDist = (x, z) => Math.abs(x - riverX(z));
+// Paramètres propres à chaque terrain : voir maps.js
+const { river, front, relief } = map;
+
+// Rivière orientée nord-sud (certains terrains n'en ont pas)
+export const hasRiver = !!river;
+export const riverX = (z) => river.x0 + river.a1 * Math.sin(z / river.l1 + river.p1) + river.a2 * Math.sin(z / river.l2 + river.p2);
+export const riverDist = (x, z) => (river ? Math.abs(x - riverX(z)) : Infinity);
 
 // Ligne de front orientée est-ouest
-export const frontZ = (x) => 30 + 55 * Math.sin(x / 280 + 0.7) + 20 * Math.sin(x / 90);
+export const frontZ = (x) => front.z0 + front.a1 * Math.sin(x / front.l1 + front.p1) + front.a2 * Math.sin(x / front.l2 + front.p2);
+const TRENCH_OFF = 135; // distance du front à la tranchée amie
 // Base de lancement des drones : fosse creusée à côté d'un boyau de communication, ~40 m derrière la
 // tranchée amie (au sud). Le centre tombe sur un sommet de la grille du terrain (pas de 2,5 m).
-export const BASE = { x: -472.5, z: 182.5, rot: 0, radius: 14, pit: 2.6, depth: 1.4 };
-// ancien emplacement : gardé pour que les tirages aléatoires (cratères, arbres) et les cibles ne changent pas
-export const OLD_BASE = { x: -380, z: 420, radius: 24 };
+const baseZ = map.base.z ?? Math.round((frontZ(map.base.x) + TRENCH_OFF + 46) / CELL) * CELL;
+export const BASE = { x: map.base.x, z: baseZ, rot: 0, radius: 14, pit: 2.6, depth: 1.4 };
+// Vallée, ancien emplacement : gardé pour que les tirages aléatoires (cratères, arbres) et les cibles ne changent pas
+export const OLD_BASE = map.key === 'valley' ? { x: -380, z: 420, radius: 24 } : { x: BASE.x, z: BASE.z, radius: 24 };
 
 export function frontDensity(x, z) {
   const d = z - frontZ(x);
@@ -42,7 +50,8 @@ export function frontDensity(x, z) {
 }
 
 export function baseHeight(x, z) {
-  let h = 9 + 11 * noise2(x * 0.0015, z * 0.0015, 0.3) + 4 * noise2(x * 0.0048, z * 0.0048, 1.7);
+  const [h0, a1, f1, a2, f2] = relief;
+  let h = h0 + a1 * noise2(x * f1, z * f1, 0.3) + a2 * noise2(x * f2, z * f2, 1.7);
   const d = riverDist(x, z);
   h = lerp(Math.min(h, 3 + h * 0.25), h, smoothstep(40, 280, d)); // vallée
   h = lerp(WATER_Y - 2.6, h, smoothstep(9, 38, d));               // lit de la rivière
@@ -61,7 +70,7 @@ export const fromUV = (u, v) => [u * ca - v * sa, u * sa + v * ca];
 
 function makeLines() {
   const lines = [];
-  for (let p = -4700; p < 4700; p += range(170, 300)) lines.push(p);
+  for (let p = -4700; p < 4700; p += range(...map.grid)) lines.push(p);
   return lines;
 }
 export const uLines = makeLines();
@@ -85,25 +94,32 @@ const nearest = (lines, p) => {
 export const roadsU = [];
 export const roadsV = [];
 
-// Villages : une rue principale alignée sur une ligne de la grille
+// Rues de ville, hors des lignes de la grille : { axis, val, a, b } (position, début et fin)
+export const streets = [];
+
+// Villages : une rue principale alignée sur une ligne de la grille, ou une rue libre (street)
 export const villages = [];
-function makeVillage(x, z, axis, len) {
-  const [u, v] = toUV(x, z);
+function makeVillage({ x, z, axis, len, street, du = 0, dv = 0, ...opts }) {
+  let [u, v] = toUV(x, z);
+  u += du; v += dv;
   let cu = u, cv = v, dir, perp;
   if (axis === 'u') {
-    const i = nearest(uLines, u); cu = uLines[i]; roadsU.push(i);
+    if (street) streets.push({ axis, val: u, a: v - len / 2, b: v + len / 2 });
+    else { const i = nearest(uLines, u); cu = uLines[i]; roadsU.push(i); }
     dir = [-sa, ca]; perp = [ca, sa];
   } else {
-    const j = nearest(vLines, v); cv = vLines[j]; roadsV.push(j);
+    if (street) streets.push({ axis, val: v, a: u - len / 2, b: u + len / 2 });
+    else { const j = nearest(vLines, v); cv = vLines[j]; roadsV.push(j); }
     dir = [ca, sa]; perp = [-sa, ca];
   }
   const [cx, cz] = fromUV(cu, cv);
-  villages.push({ cx, cz, dir, perp, len });
+  villages.push({ cx, cz, dir, perp, len, ...opts });
 }
-makeVillage(300, 40, 'u', 420);   // village sur la ligne de front (ruiné)
-makeVillage(-500, 480, 'v', 360); // village à l'arrière
-roadsU.push(nearest(uLines, -60));
-roadsV.push(nearest(vLines, -430));
+map.villages.forEach(makeVillage);
+for (const [axis, p] of map.roads) {
+  const list = axis === 'u' ? roadsU : roadsV, i = nearest(axis === 'u' ? uLines : vLines, p);
+  if (!list.includes(i)) list.push(i);
+}
 
 export function villageFactor(x, z) {
   let f = 0;
@@ -120,8 +136,13 @@ function roadDist(u, v) {
   let d = 1e9;
   for (const i of roadsU) d = Math.min(d, Math.abs(u - uLines[i]));
   for (const j of roadsV) d = Math.min(d, Math.abs(v - vLines[j]));
+  for (const s of streets) {
+    const [w, t] = s.axis === 'u' ? [u, v] : [v, u];
+    d = Math.min(d, Math.hypot(w - s.val, Math.max(0, s.a - t, t - s.b)));
+  }
   return d;
 }
+export const roadDistAt = (x, z) => roadDist(...toUV(x, z));
 
 // ---------------------------------------------------------------- Couleurs du sol
 
@@ -159,7 +180,7 @@ export function groundColor(x, z, out, w) {
   const u = x * ca + z * sa, v = -x * sa + z * ca;
   const iu = lineIndex(uLines, u), iv = lineIndex(vLines, v);
   const h = hash2(iu, iv);
-  const f = FIELDS[Math.floor(h * FIELDS.length)];
+  const f = FIELDS[map.fields[Math.floor(h * map.fields.length)]];
   out.copy(f.c);
   w.fill(0);
   w[f.layer] = 1;
@@ -206,9 +227,8 @@ function genFeatures() {
     const r = 2.2 + Math.pow(rand(), 3) * 7.5;
     craters.push({ x, z, r, depth: r * 0.38 });
   }
-  // Bombardement du village de première ligne
-  const va = villages[0];
-  for (let k = 0; k < 160; k++) {
+  // Bombardement des villages de première ligne
+  for (const va of villages) for (let k = 0; k < (va.shells ?? 0); k++) {
     const a = range(-va.len / 2, va.len / 2), c = range(-60, 60);
     const r = 2 + Math.pow(rand(), 2) * 5;
     craters.push({ x: va.cx + va.dir[0] * a + va.perp[0] * c, z: va.cz + va.dir[1] * a + va.perp[1] * c, r, depth: r * 0.38 });
@@ -217,7 +237,7 @@ function genFeatures() {
   const ok = (x, z) => Math.abs(z) < M && Math.abs(x) < M && riverDist(x, z) > 45 && villageFactor(x, z) < 0.05;
 
   // Deux lignes de tranchées en zigzag, de part et d'autre du front
-  for (const def of [{ off: 135, rear: 1, ph: 0.3 }, { off: -145, rear: -1, ph: 2.1 }]) {
+  for (const def of [{ off: TRENCH_OFF, rear: 1, ph: 0.3 }, { off: -145, rear: -1, ph: 2.1 }]) {
     let cur = [];
     let k = 0;
     for (let x = -M; x <= M; x += 10, k++) {
@@ -536,7 +556,7 @@ export function buildTerrain(scene, groundMat) {
   // 6. Eau
   const water = new THREE.Mesh(
     new THREE.PlaneGeometry(OUTER_HALF * 2, OUTER_HALF * 2).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: 0x46544f, roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.9 })
+    setHeat(new THREE.MeshStandardMaterial({ color: 0x46544f, roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.9 }), HEAT.water)
   );
   water.position.y = WATER_Y;
   water.receiveShadow = true;

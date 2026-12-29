@@ -2,6 +2,7 @@
 // triplanaire (pas besoin de coordonnées UV), choisies par un attribut "layer" par sommet.
 // La couleur par sommet (ou d'instance) sert de teinte. layer >= nombre de couches : couleur unie.
 import * as THREE from 'three';
+import { patchSensor } from './sensors.js';
 
 export const NO_TEXTURE = 99;
 
@@ -9,7 +10,7 @@ export const NO_TEXTURE = 99;
 export function makePropMaterial({ albedo, normal, means }, layers, { objectSpace = false, ...options } = {}) {
   const n = layers.length;
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05, ...options });
-  mat.onBeforeCompile = (shader) => {
+  mat.onBeforeCompile = function (shader) {
     shader.uniforms.tAlbedo = { value: albedo };
     shader.uniforms.tNormal = { value: normal };
     shader.uniforms.layerMean = { value: means };
@@ -86,6 +87,7 @@ export function makePropMaterial({ albedo, normal, means }, layers, { objectSpac
             normal *= faceDirection;
           #endif
         }`);
+    patchSensor(this, shader); // this : le matériau ou l'un de ses clones
   };
   mat.customProgramCacheKey = () => (objectSpace ? 'prop-v1-obj' : 'prop-v1');
   return mat;

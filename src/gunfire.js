@@ -49,7 +49,9 @@ export class Gunfire {
   }
 
   // un coup de feu de `from` vers `to` ; tracer : balle traçante visible ; k : taille de l'éclair (canon : > 1)
+  // onShot(from, k) : prévenu de chaque coup (son)
   shot(from, to, tracer, k = 1) {
+    this.onShot?.(from, k);
     const f = this.flashes[this.nextFlash++ % FLASHES];
     f.sp.position.copy(from);
     f.sp.material.rotation = Math.random() * 6.28;

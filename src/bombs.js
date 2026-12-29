@@ -7,23 +7,17 @@ const G = 9.81;
 const DRAG = 0.004; // traînée quadratique (1/m) : grenade empennée, quasi balistique
 
 // point d'impact prévu (relief seul) pour un largage depuis p à la vitesse v ; renvoie { point, time } ou null.
-// path (facultatif) : tableau rempli de points de la trajectoire [x, y, z, x, y, z…]
-export function predictImpact(p, v, ground, out = new THREE.Vector3(), path = null) {
-  if (path) path.length = 0;
-  let k = 0;
+export function predictImpact(p, v, ground, out = new THREE.Vector3()) {
   const pos = p.clone(), vel = v.clone();
-  if (path) path.push(p.x, p.y, p.z);
   const h = 0.02;
   for (let t = 0; t < 20; t += h) {
     const sp = vel.length();
     vel.y -= G * h;
     vel.addScaledVector(vel, -DRAG * sp * h);
     pos.addScaledVector(vel, h);
-    if (path && k++ % 4 === 0) path.push(pos.x, pos.y, pos.z);
     const g = Math.max(ground(pos.x, pos.z), WATER_Y);
     if (pos.y <= g) {
       out.set(pos.x, g, pos.z);
-      if (path) path.push(pos.x, g, pos.z);
       return { point: out, time: t + h };
     }
   }

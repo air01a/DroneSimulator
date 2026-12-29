@@ -46,7 +46,7 @@ export class Input {
       up: k('Space', 'ArrowUp') - k('ShiftLeft', 'ShiftRight', 'ArrowDown'),
       yaw: k('ArrowRight', 'KeyE') - k('ArrowLeft', 'KeyQ'), // positif = vers la droite
       mdx: this.mdx, mdy: this.mdy, wheel: this.wheel,
-      toggleView: false, respawn: false, detonate: false, toggleMode: false,
+      toggleView: false, respawn: false, detonate: false, toggleMode: false, nextSensor: false, guide: false,
     };
     this.mdx = this.mdy = this.wheel = 0;
 
@@ -67,6 +67,12 @@ export class Input {
       const x = pad.buttons[2]?.pressed;
       if (x && !this.padButtons[2]) s.toggleMode = true;
       this.padButtons[2] = x;
+      const lb = pad.buttons[4]?.pressed;
+      if (lb && !this.padButtons[4]) s.nextSensor = true;
+      this.padButtons[4] = lb;
+      const rb = pad.buttons[5]?.pressed;
+      if (rb && !this.padButtons[5]) s.guide = true;
+      this.padButtons[5] = rb;
     }
     for (const a of ['forward', 'right', 'up', 'yaw']) s[a] = Math.max(-1, Math.min(1, s[a]));
     return s;

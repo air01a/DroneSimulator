@@ -2,6 +2,7 @@
 // se déplace. Densité selon le type de sol (herbe et herbe sèche, pas sur la boue ni les routes),
 // ondulation au vent, disparition progressive en bordure.
 import * as THREE from 'three';
+import { HEAT, patchSensor, setHeat } from './sensors.js';
 import { getHeight, groundWeightsAt, WATER_Y } from './terrain.js';
 import { hash2 } from './rng.js';
 
@@ -49,7 +50,9 @@ export class Grass {
       ;
       shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
         'float faceDirection = gl_FrontFacing ? 1.0 : -1.0;\nvec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;');
+      patchSensor(mat, shader);
     };
+    setHeat(mat, HEAT.foliage * 1.3); // proche de la température du sol
     mat.customProgramCacheKey = () => 'grass-v1';
 
     const geo = tuftGeometry();

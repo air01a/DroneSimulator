@@ -301,6 +301,7 @@ class SmokeColumn {
   constructor(scene, spot, smokeTex, fireTex) {
     this.base = new THREE.Vector3(spot.x, spot.y, spot.z);
     this.k = spot.scale ?? 1;
+    this.light = null; // lumière prêtée par Effects la nuit
     this.parts = [];
     const N = 36;
     for (let i = 0; i < N; i++) {
@@ -327,6 +328,8 @@ class SmokeColumn {
     }
   }
 
+  get pos() { return this.base; }
+
   respawn(p) {
     p.ox = (Math.random() - 0.5) * 1.6 * this.k;
     p.oz = (Math.random() - 0.5) * 1.6 * this.k;
@@ -352,6 +355,10 @@ class SmokeColumn {
       m.color.setRGB(g, g, g * 0.97);
       m.rotation += p.spin * dt;
     }
+    if (this.light) {
+      this.light.position.copy(this.base).y += 1.5 * k;
+      this.light.intensity = 260 * k * (0.85 + 0.15 * Math.sin(time * 11.3) + Math.random() * 0.1);
+    }
     this.fires.forEach((f, i) => {
       const s = (1.8 + Math.sin(time * 17 + i * 2) * 0.35 + Math.random() * 0.3) * k;
       f.scale.set(s, s * 1.3, 1);
@@ -362,7 +369,7 @@ class SmokeColumn {
 
 // Explosion (ou gerbe d'eau) : flash, boules de feu, fumée, débris qui retombent
 class Burst {
-  constructor(scene, pos, tex, light, getHeight, water, k = 1) {
+  constructor(scene, pos, tex, light, getHeight, water, k = 1, shell = false) {
     this.k = k;
     this.scene = scene;
     this.parts = [];
@@ -400,7 +407,7 @@ class Burst {
       }
       const geo = new THREE.BoxGeometry(1, 1, 1);
       const mat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.6, metalness: 0.4 });
-      for (let i = 0; i < (k < 1 ? 0 : 16); i++) {
+      for (let i = 0; i < (k < 1 || shell ? 0 : 16); i++) {
         const m = new THREE.Mesh(geo, mat);
         m.scale.set(0.03 + R() * 0.08, 0.01 + R() * 0.03, 0.03 + R() * 0.1);
         m.position.copy(pos);
@@ -408,8 +415,17 @@ class Burst {
         scene.add(m);
         this.debris.push({ m, vel: rnd(4 + R() * 9).add(new THREE.Vector3(0, 4, 0)), spin: rnd(15), rest: false });
       }
-      light.position.copy(pos).add(new THREE.Vector3(0, 1, 0));
-      light.intensity = 4000 * k;
+      // obus : gerbe de terre projetée vers le haut
+      for (let i = 0; i < (shell ? 9 : 0); i++) {
+        this.parts.push({ sp: sprite(tex.smoke, i % 2 ? 0x4a3d2e : 0x342b21, false), vel: rnd(2.5).add(new THREE.Vector3(0, 8 + R() * 8, 0)),
+          life: 1.6 + R() * 1.2, s0: 1, s1: 5, a0: 0.85, grav: 8 });
+      }
+      // une seule lumière pour toutes les explosions : un obus lointain ne la prend pas à une frappe en cours
+      if (!shell || light.intensity <= 0) {
+        light.userData.owner = this;
+        light.position.copy(pos).add(new THREE.Vector3(0, 1, 0));
+        light.intensity = 4000 * k;
+      }
     }
     for (const p of this.parts) {
       p.s0 *= k; p.s1 *= k; p.vel.multiplyScalar(Math.sqrt(k));
@@ -448,7 +464,7 @@ class Burst {
       }
       alive = true;
     }
-    if (this.light.intensity > 0) this.light.intensity = Math.max(0, 4000 * this.k * (1 - this.t / 0.5));
+    if (this.light.userData.owner === this) this.light.intensity = Math.max(0, 4000 * this.k * (1 - this.t / 0.5));
     if (!alive) this.dispose();
     return alive;
   }
@@ -487,8 +503,11 @@ export class Effects {
   }
 
   // k : taille de l'explosion (1 = charge du drone)
-  explode(pos, water = false, k = 1) {
-    this.bursts.push(new Burst(this.scene, pos, this.tex, this.flash, this.getHeight, water, k));
+  // onBlast(pos, k) : prévenu de chaque explosion (son)
+  // shell : obus d'ambiance, avec gerbe de terre et sans débris durables
+  explode(pos, water = false, k = 1, shell = false) {
+    this.onBlast?.(pos, k);
+    this.bursts.push(new Burst(this.scene, pos, this.tex, this.flash, this.getHeight, water, k, shell));
   }
 
   // incendie durable (véhicule détruit)
@@ -551,7 +570,8 @@ export class Effects {
     this.waves.push({ ring, dust, t: 0, radius, x, z });
   }
 
-  update(dt, camPos) {
+  // night : la nuit, les feux d'épaves et de maisons éclairent aussi les alentours
+  update(dt, camPos, night = false) {
     this.time += dt;
     flameUniforms.halfH.value = innerHeight * 0.5 * Math.min(devicePixelRatio, 1.5); // taille des flammes à l'écran (points, même rapport de pixels que main.js)
     for (const c of this.columns) c.update(dt, this.time);
@@ -593,8 +613,11 @@ export class Effects {
     });
     // incendies de véhicules ; les lumières vont aux plus proches de la caméra
     for (const f of this.vfires) { f.light = null; f.update(dt, this.time); }
-    if (camPos && this.vfires.length) {
-      const near = [...this.vfires].sort((a, b) => a.pos.distanceToSquared(camPos) - b.pos.distanceToSquared(camPos));
+    for (const c of this.columns) c.light = null;
+    const lit = night ? [...this.vfires, ...this.columns.filter((c) => c.fires.length)] : [...this.vfires];
+    if (!lit.length) for (const l of this.fireLights) l.intensity = 0;
+    if (camPos && lit.length) {
+      const near = lit.sort((a, b) => a.pos.distanceToSquared(camPos) - b.pos.distanceToSquared(camPos));
       this.fireLights.forEach((l, i) => {
         const f = near[i];
         if (f && f.pos.distanceTo(camPos) < 400) { f.light = l; f.update(0, this.time); } else l.intensity = 0;

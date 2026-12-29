@@ -5,8 +5,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   getHeight, villages, uLines, vLines, roadsU, roadsV, fromUV, frontZ, frontDensity,
-  riverDist, riverX, villageFactor, noise2, WATER_Y, PLAY_HALF,
+  riverDist, riverX, hasRiver, villageFactor, streets, roadDistAt, noise2, WATER_Y, PLAY_HALF,
 } from './terrain.js';
+import { map } from './maps.js';
 import { rand, range, pick, hash2, gauss } from './rng.js';
 import { makePropMaterial, setLayer, NO_TEXTURE } from './propMaterial.js';
 import { PROP_LAYERS } from './assets.js';
@@ -131,26 +132,29 @@ function treeRows() {
       const road = roads.includes(i);
       for (let j = 0; j < cross.length - 1; j++) {
         if (cross[j + 1] < -1400 || cross[j] > 1400) continue;
-        if (hash2(i * 31 + (axis === 'u' ? 7 : 101), j * 17 + 3) > (road ? 0.55 : 0.7)) continue;
+        if (hash2(i * 31 + (axis === 'u' ? 7 : 101), j * 17 + 3) > (road ? 0.55 : 0.7) * map.hedges) continue;
         row(lines[i], cross[j], cross[j + 1], axis, road);
       }
     }
   }
   // saules le long de la rivière
-  for (let z = -1350; z < 1350; z += range(5, 9)) {
+  if (hasRiver) for (let z = -1350; z < 1350; z += range(5, 9)) {
     for (const side of [-1, 1]) {
       if (rand() < 0.55) addTree(riverX(z) + side * range(22, 48), z, range(0.9, 1.4), 'willow');
     }
   }
   // petits bois
-  for (let g = 0; g < 9; g++) {
-    const cx = range(-1300, 1300), cz = range(-1300, 1300);
-    if (frontDensity(cx, cz) > 0.4 || villageFactor(cx, cz) > 0) continue;
-    const r = range(30, 70);
-    const n = Math.floor(r * r * 0.025);
+  const { woods } = map;
+  for (let g = 0; g < woods.n; g++) {
+    const cx = range(-woods.spread, woods.spread), cz = range(-woods.spread, woods.spread);
+    if (frontDensity(cx, cz) > woods.front || villageFactor(cx, cz) > 0) continue;
+    const r = range(...woods.r);
+    const n = Math.floor(r * r * woods.density);
     for (let k = 0; k < n; k++) {
       const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * r;
-      addTree(cx + Math.cos(a) * d, cz + Math.sin(a) * d, range(0.8, 1.3));
+      const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+      if (map.clearRoads && (roadDistAt(x, z) < 6 || villageFactor(x, z) > 0.2)) continue;
+      addTree(x, z, range(0.8, 1.3));
     }
   }
 }
@@ -305,25 +309,28 @@ function houseProc(B, x, z, rot, state, collide = true) {
 }
 
 function buildVillages(B, burning, marks) {
-  villages.forEach((vil, vi) => {
+  for (const vil of villages) {
+    if (vil.houses === false) continue;
+    const fires = vil.fires ?? 0;
     const rot = Math.atan2(-vil.dir[1], vil.dir[0]);
     // axe z local de la maison, pour savoir de quel côté est la rue
     const lzx = -vil.dir[1], lzz = vil.dir[0];
     const sideSign = Math.sign(lzx * vil.perp[0] + lzz * vil.perp[1]);
     let burningCount = 0;
-    for (let a = -vil.len / 2; a <= vil.len / 2; a += range(20, 28)) {
+    for (let a = -vil.len / 2; a <= vil.len / 2; a += vil.dense ? range(15, 19) : range(20, 28)) {
       for (const side of [-1, 1]) {
         if (rand() < 0.12) continue;
         const off = range(15, 19);
         const x = vil.cx + vil.dir[0] * a + vil.perp[0] * side * off;
         const z = vil.cz + vil.dir[1] * a + vil.perp[1] * side * off;
         if (riverDist(x, z) < 40) continue;
+        if (vil.dense && roadDistAt(x, z) < 12) continue; // carrefour
         const fd = frontDensity(x, z);
         const r = rand();
         const state = r < fd * 0.55 ? 'ruin' : r < fd * 0.95 + 0.06 ? 'burnt' : 'intact';
         const { fl, wh } = house(B, x, z, rot, state);
         marks.push({ x, z, type: 'house' });
-        if (state === 'burnt' && vi === 0 && burningCount < 3 && rand() < 0.3) {
+        if (state === 'burnt' && burningCount < fires && rand() < 0.3) {
           burning.push({ x, y: fl + wh * 0.5, z, scale: 1.1 });
           burningCount++;
         }
@@ -357,12 +364,12 @@ function buildVillages(B, burning, marks) {
         // arbres fruitiers
         const nt = 1 + Math.floor(rand() * 3);
         for (let k = 0; k < nt; k++) {
-          const [tx, tz] = toWorld(range(-9, 9), -streetZ * range(12, 26));
+          const [tx, tz] = toWorld(range(-9, 9), -streetZ * (vil.dense ? range(12, 15) : range(12, 26)));
           addTree(tx, tz, range(0.8, 1.2), 'fruit');
         }
       }
     }
-  });
+  }
 }
 
 // ---------------------------------------------------------------- Épaves
@@ -452,9 +459,9 @@ function buildWrecks(B, burning, marks, scene, models) {
   const placed = { tank: [], apc: [], truck: [] };
   const spots = [];
   // le long des routes, dans la zone des combats
-  const roadSpots = (val, axis) => {
+  const roadSpots = (val, axis, a = -700, b = 700) => {
     const ang = axis === 'u' ? Math.atan2(-Math.cos(0.21), -Math.sin(0.21)) : Math.atan2(-Math.sin(0.21), Math.cos(0.21));
-    for (let t = -700; t < 700; t += range(25, 90)) {
+    for (let t = a; t < b; t += range(25, 90)) {
       const w = val + range(-4, 4);
       const [x, z] = axis === 'u' ? fromUV(w, t) : fromUV(t, w);
       if (Math.abs(x) > 720 || Math.abs(z) > 720 || riverDist(x, z) < 30) continue;
@@ -463,6 +470,7 @@ function buildWrecks(B, burning, marks, scene, models) {
   };
   roadsU.forEach((i) => roadSpots(uLines[i], 'u'));
   roadsV.forEach((j) => roadSpots(vLines[j], 'v'));
+  streets.forEach((s) => roadSpots(s.val, s.axis, s.a, s.b));
   // dans les champs du no man's land
   for (let k = 0; k < 16; k++) {
     const x = range(-680, 680), z = frontZ(x) + gauss() * 60;
@@ -547,6 +555,9 @@ function buildPoles(B) {
 
 // ---------------------------------------------------------------- Dents de dragon
 
+// emprise de la base (fosse, abri, parapets) : aucun obstacle antichar
+const inBase = (x, z) => Math.hypot(x - BASE.x, z - BASE.z) < BASE.radius + 2;
+
 function buildTeeth(scene) {
   const pts = [];
   for (const off of [178, -190]) {
@@ -555,7 +566,7 @@ function buildTeeth(scene) {
       const zc = frontZ(x) + off + 6 * Math.sin(x / 53);
       for (let r = 0; r < 2; r++) {
         const xx = x + r * 1.3, zz = zc + r * 2.2;
-        if (riverDist(xx, zz) < 40 || villageFactor(xx, zz) > 0.1) continue;
+        if (riverDist(xx, zz) < 40 || villageFactor(xx, zz) > 0.1 || inBase(xx, zz)) continue;
         const ty = getHeight(xx, zz);
         pts.push([xx, ty, zz]);
         colliders.cylinder(xx, zz, 0.7, ty - 1, ty + 1.1);
@@ -594,7 +605,7 @@ function buildHedgehogs(scene, model) {
       const j = hash2(k, off), j2 = hash2(k, off + 3);
       const xx = x + (j - 0.5) * 1.5;
       const zz = frontZ(xx) + off + 6 * Math.sin(xx / 53) + (j2 - 0.5) * 3 + (k % 2) * 2.4;
-      if (riverDist(xx, zz) < 40 || villageFactor(xx, zz) > 0.1) continue;
+      if (riverDist(xx, zz) < 40 || villageFactor(xx, zz) > 0.1 || inBase(xx, zz)) continue;
       const ty = getHeight(xx, zz);
       o.position.set(xx, ty - 0.05, zz);
       o.rotation.set((j2 - 0.5) * 0.12, j * 6.28, (j - 0.5) * 0.1);
