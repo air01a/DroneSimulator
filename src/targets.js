@@ -16,7 +16,7 @@ const enemyDepth = (x, z) => frontZ(x) - z; // > 0 : côté ennemi
 
 import { WEAPONS } from './weapons.js';
 import { difficulty } from './difficulty.js';
-import { enemySight, spotSight, cooled } from './night.js';
+import { enemySight, cooled } from './night.js';
 import { HEAT, makeHeat, ownHeat } from './sensors.js';
 // solidité : nombre d'impacts directs de drone (un impact sur le toit / le compartiment moteur compte double)
 export const ARMOR = { tank: 3, apc: 2, truck: 1 };
@@ -495,18 +495,6 @@ export class Targets {
     v.collider.off = true;
     this.colliders.dynamic = this.colliders.dynamic.filter((it) => it !== v.collider);
     this.vehicles = this.vehicles.filter((o) => o !== v);
-  }
-
-  // drone de reconnaissance : les véhicules vus de loin restent marqués sur la carte (v.seen : dernière position connue)
-  observe(dt, drone, sensor) {
-    this.obsT = (this.obsT ?? 0) - dt;
-    if (!drone.cfg.recon || drone.state !== 'flying' || this.obsT > 0) return;
-    this.obsT = 0.3;
-    const range = 260 * drone.cfg.recon.spot * spotSight(sensor);
-    for (const v of this.vehicles) {
-      if (!v.alive || Math.hypot(v.x - drone.pos.x, v.z - drone.pos.z) > range) continue;
-      if (this.soldiers.sees(v.x, v.y + 2, v.z, drone.pos)) v.seen = { x: v.x, z: v.z };
-    }
   }
 
   update(dt, drone, camPos, relays = []) {

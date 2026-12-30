@@ -4,19 +4,25 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { buildTerrain, getHeight, deformCrater, frontZ, trenchLines, WATER_Y } from './terrain.js';
-import { map, setMap } from './maps.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { buildTerrain, getHeight, toUV, deformCrater, frontZ, trenchLines, WATER_Y } from './terrain.js';
+import { map, setMap, setPlace, takePending } from './maps.js';
 import { buildProps } from './props.js';
 import { Effects } from './effects.js';
 import { Drone } from './drone.js';
 import { Input } from './input.js';
+import { ControlsPanel, showHelp } from './controlsPanel.js';
 import { Hud } from './hud.js';
 import { loadGroundTextures, loadPropTextures, loadSky } from './assets.js';
-import { makeGroundMaterial } from './groundMaterial.js';
+import { groundUniforms, makeGroundMaterial } from './groundMaterial.js';
+import { SunShadows } from './sunShadows.js';
+import { WaterFx } from './water.js';
+import { MeshLods } from './lod.js';
+import { MODES, OPTIONS, AutoScale, cycle, guessPreset, loadSettings, resolve, saveSettings, withOption } from './graphics.js';
 import { loadFoliageTextures } from './trees.js';
 import { Grass } from './grass.js';
 import { loadModels } from './models.js';
-import { difficulty, setDifficulty } from './difficulty.js';
+import { difficulty, setDifficulty, setTension } from './difficulty.js';
 import { Targets } from './targets.js';
 import { Damage } from './damage.js';
 import { Link } from './link.js';
@@ -25,7 +31,7 @@ import { Sound } from './sound.js';
 import { assistFor, meetingPoint, steer } from './intercept.js';
 import { baseInfo } from './base.js';
 import { Missions, agree } from './missions.js';
-import { MISSIONS, RELAY, fleetFor, fleetText, fleetSize, pickType } from './missionRules.js';
+import { MISSIONS, SPECIAL, RELAY, fleetFor, fleetText, fleetSize, pickType } from './missionRules.js';
 import { WEAPONS } from './weapons.js';
 import { Shelling } from './shelling.js';
 import * as campaign from './campaign.js';
@@ -34,11 +40,33 @@ import { Bombs, predictImpact } from './bombs.js';
 import { DRONE_TYPES, TYPE_ORDER } from './drone.js';
 import { night, setNight, nextSensor, pickSensor, SENSORS } from './night.js';
 import { sensorUniforms, SENSOR_ID } from './sensors.js';
+import { RANDOM, WEATHERS, apply as applyForecast, draw, setWeather, weather } from './weather.js';
+import { Rain } from './rain.js';
+import { Replay } from './replay.js';
+import { findLookout } from './lookout.js';
+import { Recognition } from './recognition.js';
+import { loadPeople } from './peopleRig.js';
+import { loadBuildings } from './townModels.js';
+import { Crowd } from './citizens.js';
+import { Spotter } from './spotter.js';
+import { Post } from './post.js';
+import { Dossier, photos } from './dossier.js';
+import { PENALTY } from './manhunt.js';
+import { ROAD_HALF, WALK, WAY_HALF, onPlaza, roadGap, wayNear } from './townPlan.js';
 
 // Occlusion ambiante : on exclut aussi les sprites (fumée) et le ciel du calcul
-// calculée en demi-résolution pour diviser son coût
+// calculée en demi-résolution pour diviser son coût (sauf réglage « précises »)
 class AOPass extends GTAOPass {
-  setSize(w, h) { super.setSize(Math.round(w / 2), Math.round(h / 2)); }
+  setSize(w, h) {
+    this.fullSize = [w, h];
+    const k = this.precise ? 1 : 0.5;
+    super.setSize(Math.round(w * k), Math.round(h * k));
+  }
+  setPrecise(on) {
+    this.precise = on;
+    this.updateGtaoMaterial({ radius: 2.0, distanceExponent: 1.5, thickness: 3, scale: 1.0, samples: on ? 16 : 8 });
+    if (this.fullSize) this.setSize(...this.fullSize);
+  }
   overrideVisibility() {
     const cache = this._visibilityCache;
     this.scene.traverse((o) => {
@@ -48,11 +76,11 @@ class AOPass extends GTAOPass {
   }
 }
 
-const SUN_DIR = new THREE.Vector3(-0.55, 0.62, 0.35).normalize();
-const SKY_INTENSITY = 1.0;
-// Ambiances : mêmes lumières de jour et de nuit, seuls leurs réglages changent (aucun shader recompilé)
+const SUN_DIR = new THREE.Vector3(-0.66, 0.43, 0.42).normalize(); // 29° au-dessus de l'horizon : ombres longues, relief lisible
+const CLEAR_SUN = { u: 0.595, elev: 48.2 }; // soleil dans l'image du ciel dégagé : colonne (0 à 1), hauteur (degrés)
+// Ambiances, à multiplier par les réglages de la météo (weather.js) : mêmes lumières de jour et de nuit, seuls leurs réglages changent (aucun shader recompilé)
 const AMBIENCE = {
-  day: { sun: 1.6, sunColor: 0xfff1dc, env: 1, sky: [1, 1, 1], smoke: 1 },
+  day: { sun: 6.4, sunColor: 0xffecd0, env: 0.46, sky: [1, 1, 1], smoke: 1 },
   night: { sun: 0.22, sunColor: 0x9db8ff, env: 0.06, sky: [0.036, 0.048, 0.08], smoke: 0.08 }, // peu de lune, couvert
 };
 const IR_GAIN = 7;       // amplification de la caméra de nuit
@@ -63,7 +91,7 @@ const CHASE_GAIN = 3;    // vue poursuite la nuit : éclaircie, pour garder un d
 function makeSky(tex, fogColor) {
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { tSky: { value: tex }, fogColor: { value: fogColor }, intensity: { value: new THREE.Vector3().setScalar(SKY_INTENSITY) }, uSensor: sensorUniforms.uSensor },
+    uniforms: { tSky: { value: tex }, fogColor: { value: fogColor }, intensity: { value: new THREE.Vector3(1, 1, 1) }, haze: { value: 0.09 }, uSensor: sensorUniforms.uSensor },
     vertexShader: /* glsl */`
       varying vec3 vDir;
       void main() {
@@ -71,13 +99,13 @@ function makeSky(tex, fogColor) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */`
-      uniform sampler2D tSky; uniform vec3 fogColor; uniform vec3 intensity; uniform float uSensor;
+      uniform sampler2D tSky; uniform vec3 fogColor; uniform vec3 intensity; uniform float uSensor, haze;
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
         vec2 uv = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5);
         vec3 sky = texture2D(tSky, uv).rgb * intensity;
-        gl_FragColor = vec4(mix(fogColor, sky, smoothstep(0.0, 0.09, d.y)), 1.0);
+        gl_FragColor = vec4(mix(fogColor, sky, smoothstep(0.0, haze, d.y)), 1.0);
         if (uSensor > 1.5) gl_FragColor.rgb = vec3(mix(0.045, 0.008, smoothstep(0.0, 0.5, d.y))); // thermique : ciel froid
       }`,
   });
@@ -95,13 +123,14 @@ const GradeShader = {
     grain: { value: 0.025 }, vignette: { value: 0.35 }, saturation: { value: 0.82 },
     interf: { value: 0 },    // interférences vidéo FPV (0..1)
     mono: { value: 0 },      // 0 : couleur, 1 : vert (vision nocturne), 2 : noir et blanc (thermique)
+    wet: { value: 0 },       // gouttes de pluie sur l'objectif (0 ou 1)
     snow: { value: 0 },      // neige plein écran : plus d'image (0..1)
   },
   vertexShader: /* glsl */`
     varying vec2 vUv;
     void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse; uniform float time, grain, vignette, saturation, interf, snow, mono;
+    uniform sampler2D tDiffuse; uniform float time, grain, vignette, saturation, interf, snow, mono, wet;
     varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     void main() {
@@ -115,6 +144,16 @@ const GradeShader = {
       float roll = fract(vUv.y * 0.8 + time * 0.23);
       float bar = smoothstep(0.0, 0.05, roll) * smoothstep(0.14, 0.05, roll) * interf;
       uv.x += tear + bar * 0.012 * sin(vUv.y * 420.0 + time * 40.0);
+      // gouttes sur l'objectif : petites lentilles qui apparaissent, glissent un peu, puis disparaissent
+      if (wet > 0.5) {
+        vec2 g = vUv * vec2(18.0, 10.0), id = floor(g);
+        float r0 = hash(id), t = time * 0.35 + r0 * 7.0, life = fract(t);
+        vec2 rnd = vec2(hash(id + floor(t) * 3.1), hash(id * 1.7 + floor(t) * 5.3));
+        vec2 q = fract(g) - vec2(0.3 + 0.4 * rnd.x, 0.65 - 0.25 * life);
+        float rad = (0.08 + 0.16 * rnd.y) * step(0.62, hash(id * 2.3 + floor(t))) * smoothstep(0.0, 0.1, life) * smoothstep(1.0, 0.6, life);
+        float k = length(q) / max(rad, 1e-3);
+        if (k < 1.0) uv -= q * vec2(0.055, 0.1) * (0.4 + k * k) * 2.0;
+      }
       // décalage chromatique
       float ca = interf * 0.005 + abs(tear) * 0.4;
       vec3 c = vec3(texture2D(tDiffuse, uv + vec2(ca, 0.0)).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - vec2(ca, 0.0)).b);
@@ -144,8 +183,11 @@ async function init() {
   const status = (t) => { loading.firstElementChild.textContent = t; return new Promise((r) => setTimeout(r, 20)); };
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-  const pr = Math.min(devicePixelRatio, 1.5);
-  renderer.setPixelRatio(pr);
+  // réglages graphiques (graphics.js) : mode choisi, valeurs qui en découlent
+  const gl = renderer.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const gpuName = gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER), gpuGuess = guessPreset(gpuName);
+  let gfx = loadSettings();
+  const autoScale = new AutoScale();
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -156,64 +198,103 @@ async function init() {
   await status('Chargement des textures…');
   const [ground, propTex, skyData, foliage, models] = await Promise.all([loadGroundTextures(), loadPropTextures(), loadSky(), loadFoliageTextures(renderer), loadModels()]);
 
-  const scene = new THREE.Scene();
-  const fogColor = skyData.horizon.clone().multiplyScalar(SKY_INTENSITY);
-  scene.fog = new THREE.FogExp2(fogColor.clone(), 0.0011);
-  scene.background = fogColor.clone();
+  // habitants, voitures et bâtiments du bourg
+  let kit = null;
+  if (map.peaceful) [kit, models.town] = await Promise.all([loadPeople(models.soldier), loadBuildings()]);
+  if (kit) models.car = kit.cars[1 % kit.cars.length]; // voiture de l'équipe, au point de départ
 
-  // Éclairage : l'HDRI éclaire toute la scène (lumière diffuse de ciel couvert),
-  // un soleil voilé donne les ombres portées.
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromEquirectangular(skyData.tex).texture;
-  scene.environmentIntensity = 1.0;
-  pmrem.dispose();
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0xffffff, weather.fog);
+  scene.background = new THREE.Color();
+
+  // Éclairage : l'image du ciel éclaire toute la scène, le soleil donne les ombres portées.
+  // Deux ciels : couvert (toujours chargé) et dégagé (seulement s'il sert)
+  const makeSkyData = ({ tex, horizon }, sunDir) => {
+    const pmrem = new THREE.PMREMGenerator(renderer), env = pmrem.fromEquirectangular(tex).texture;
+    pmrem.dispose();
+    return { tex, horizon, env, sunDir };
+  };
+  const skies = { overcast: makeSkyData(skyData, SUN_DIR), clear: null };
+  async function loadClearSky() {
+    if (skies.clear) return;
+    const az = Math.atan2(SUN_DIR.z, SUN_DIR.x), el = THREE.MathUtils.degToRad(CLEAR_SUN.elev);
+    skies.clear = makeSkyData(await loadSky('sky_clear', CLEAR_SUN.u, az), new THREE.Vector3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)));
+  }
+  if (weather.clear) await loadClearSky().catch((e) => console.warn('Ciel dégagé indisponible :', e.message));
 
   const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.2, 7000);
   camera.rotation.order = 'YXZ';
 
-  const sun = new THREE.DirectionalLight(0xfff1dc, 1.6);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, near: 1, far: 900 });
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.4;
-  sun.shadow.radius = 3;
-  scene.add(sun, sun.target);
+  const sunShadows = new SunShadows(scene, SUN_DIR);
+  const { sun } = sunShadows;
 
-  const sky = makeSky(skyData.tex, fogColor.clone());
+  const sky = makeSky(skyData.tex, new THREE.Color());
   scene.add(sky);
 
-  function applyNight() {
-    const a = night.on ? AMBIENCE.night : AMBIENCE.day;
-    sun.intensity = a.sun;
+  let grass = null;
+  // lumières, ciel et brouillard selon l'heure et la météo
+  // bourg : lumière renvoyée par le dallage et les murs clairs, sinon les façades à l'ombre sont noires
+  const bounce = map.peaceful ? new THREE.HemisphereLight(0xb4bccb, 0xd8c6a6, 0) : null;
+  if (bounce) scene.add(bounce);
+  function applyAmbience() {
+    const a = night.on ? AMBIENCE.night : AMBIENCE.day, w = weather;
+    const s = (w.clear && skies.clear) || skies.overcast;
+    if (scene.environment !== s.env) {
+      scene.environment = s.env;
+      sky.material.uniforms.tSky.value = s.tex;
+      sunShadows.setDir(s.sunDir);
+    }
+    sun.intensity = a.sun * w.sun;
     sun.color.set(a.sunColor);
-    scene.environmentIntensity = a.env;
-    sky.material.uniforms.intensity.value.fromArray(a.sky).multiplyScalar(SKY_INTENSITY);
-    const fog = sky.material.uniforms.fogColor.value.copy(fogColor);
+    scene.environmentIntensity = a.env * w.env;
+    if (bounce) bounce.intensity = a.env * w.env * 1.1;
+    sky.material.uniforms.intensity.value.fromArray(a.sky).multiplyScalar(w.sky);
+    sky.material.uniforms.haze.value = w.haze;
+    const fog = sky.material.uniforms.fogColor.value.copy(s.horizon).multiplyScalar(w.sky);
     fog.r *= a.sky[0]; fog.g *= a.sky[1]; fog.b *= a.sky[2];
     scene.fog.color.copy(fog);
+    scene.fog.density = w.fog;
     scene.background.copy(fog);
-    sensorUniforms.uAmbient.value = a.smoke;
-    sensorUniforms.uSunHeat.value = night.on ? 0 : 1;
+    sensorUniforms.uAmbient.value = a.smoke * Math.min(1, w.sky);
+    sensorUniforms.uSunHeat.value = night.on ? 0 : Math.min(1, w.sun);
+    sensorUniforms.uHaze.value = w.fog > 0.0015 ? w.fog * 0.45 : 0;
+    sensorUniforms.uThermalFog.value = Math.max(0.0007, w.fog * 0.3);
+    groundUniforms.uWet.value = w.rain;
+    grass?.mat.color.setScalar(1 - 0.35 * w.rain);
   }
-  applyNight();
+  applyAmbience();
+  // après un changement de météo ; le ciel dégagé arrive un peu plus tard la première fois
+  function weatherChanged() {
+    applyAmbience();
+    if (weather.clear && !skies.clear) loadClearSky().then(applyAmbience, (e) => console.warn('Ciel dégagé indisponible :', e.message));
+  }
 
-  await status('Génération du champ de bataille…');
+  await status(map.peaceful ? 'Construction du bourg…' : 'Génération du champ de bataille…');
   const t0 = performance.now();
   buildTerrain(scene, makeGroundMaterial(ground));
-  const { burning, marks, forest, colliders, staticMesh, houseMeshes } = buildProps(scene, propTex, foliage, models);
+  const { burning, marks, forest, colliders, staticMesh, houseMeshes, lods } = buildProps(scene, propTex, foliage, models);
   console.log(`Monde généré en ${Math.round(performance.now() - t0)} ms`);
 
   const effects = new Effects(scene, burning, getHeight);
-  const grass = new Grass(scene, foliage.grass);
+  grass = new Grass(scene, foliage.grass);
+  applyAmbience();
+  const water = new WaterFx(scene);
+  const rain = new Rain(scene);
+  const meshLods = new MeshLods(scene);
   const drone = new Drone(scene, models);
   drone.spawn(baseInfo.pad, baseInfo.yaw);
   const link = new Link(baseInfo.antenna);
   const targets = new Targets(scene, { colliders, effects, models });
   const damage = new Damage(scene, [staticMesh, ...houseMeshes]);
-  const missions = new Missions(scene, { targets, effects, colliders, models });
+  const crowd = kit && new Crowd({ scene, kit, effects, colliders });
+  const missions = new Missions(scene, { targets, effects, colliders, models, crowd });
   const bombs = new Bombs(scene);
   const relays = new Relays(scene, models);
+  const replay = new Replay({ scene, camera, drone, targets, missions, damage, effects, colliders, bombs, crowd, night: () => night.on });
+  const lookout = findLookout(colliders, baseInfo.pad);
+  const recog = new Recognition({ targets, missions, colliders, crowd });
+  const spotter = new Spotter({ crowd, drone, sees: (p, x, y, z) => recog.sees(p, x, y, z) });
+  const post = new Post(scene, models);
   const sound = new Sound(baseInfo);
   effects.onBlast = (p, k) => sound.blast(p, k);
   targets.gun.onShot = (p, k) => sound.shot(p, k > 1.5);
@@ -236,14 +317,14 @@ async function init() {
   });
   const world = {
     surface: (x, z) => colliders.surface(x, z),
-    hit: (x, y, z, r) => colliders.hit(x, y, z, r),
+    hit: (x, y, z, r, down) => colliders.hit(x, y, z, r, down),
     terrain: getHeight,
   };
 
   console.log(`Caisse : ${models.crate.height.toFixed(2)} m de haut`);
-  window.game = { drone, scene, renderer, marks, link, colliders, effects, targets, damage, missions, camera, bombs, relays, sound, shelling }; // accès depuis la console, pour le débogage
   const input = new Input(renderer.domElement);
-  const hud = new Hud(marks, baseInfo);
+  window.game = { drone, scene, renderer, marks, link, colliders, effects, targets, damage, missions, camera, bombs, relays, sound, shelling, input, replay, recog, lookout, crowd, spotter, post }; // accès depuis la console, pour le débogage
+  const hud = new Hud(marks, baseInfo, input);
 
   // ---- Messages d'état (crash, perte de liaison, décollage)
   const msg = document.getElementById('status');
@@ -258,6 +339,7 @@ async function init() {
   let deadTime = -1;      // temps écoulé depuis la destruction / perte du drone (-1 : en vol)
   let wreck = new THREE.Vector3();
   let shake = 0;
+  const shadowCenter = new THREE.Vector3();
   let videoLost = false;  // plus d'image FPV (liaison perdue ou drone détruit)
   let statusHold = '';    // bilan de l'impact, gardé à l'écran
 
@@ -268,9 +350,10 @@ async function init() {
     }
     drone.spawn(baseInfo.pad, baseInfo.yaw);
     link.reset();
-    link.rangeK = drone.cfg.range;
+    link.rangeK = drone.cfg.range * (threat?.radio ?? 1);
     deadTime = -1;
     videoLost = false;
+    spotter.reset();
     guided = false; prey = null;
     fpvTilt = drone.cfg.camUp ?? 0.17; gimbalTilt = 0; gimbal = drone.type === 'interceptor' ? 1 : 0;
     camPos.copy(drone.pos).addScaledVector(drone.forward, -4).add(new THREE.Vector3(0, 2, 0));
@@ -283,8 +366,9 @@ async function init() {
   let runOver = false;        // son résultat est déjà enregistré
   let delivered = '';         // bilan affiché dans l'ordre de mission après une victoire
   const count = (n, one, many) => `${n} ${n > 1 ? many : one}`;
-  const campResult = () => `${count(camp.kills, 'cible détruite', 'cibles détruites')}, ${count(camp.lost, 'drone perdu', 'drones perdus')}, ${count(camp.tries, 'mission lancée', 'missions lancées')} pour ${campaign.ORDER.length} réussies`;
-  const campOpen = () => !!camp && !!campaign.current(camp);
+  const campResult = () => `${count(camp.kills, 'cible détruite', 'cibles détruites')}, ${count(camp.lost, 'drone perdu', 'drones perdus')}, ${count(camp.tries, 'mission lancée', 'missions lancées')} pour ${campaign.LENGTH} réussies`;
+  const campOpen = () => !!camp && campaign.offers(camp).length > 0;
+  let threat = null;          // conséquence qui pèse sur la mission en cours
   // crédits d'une frappe, dans tous les modes ; renvoie le texte du bilan
   function earn(what) {
     const n = campOpen() ? campaign.reward(what) : 0;
@@ -304,31 +388,105 @@ async function init() {
     runOver = true;
     if (run) camp.time += missions.time;
     if (missions.done && run) {
-      const got = fleetText(campaign.win(camp));
-      delivered = campOpen() ? `Campagne : +${campaign.WIN.campaign} crédits${got ? `. Renforts : ${got}` : ''}. Mission suivante : ${campaign.current(camp).name}.`
-        : `Campagne terminée ! ${campResult()}.`;
+      const w = campaign.win(camp, missions.active.id, { time: missions.time, lost: missions.lost });
+      const got = fleetText(w.got), gone = fleetText(w.gone);
+      delivered = `+${campaign.WIN.campaign} crédits, prime +${w.bonus.total} (rapidité ${w.bonus.speed}/10, drones épargnés ${w.bonus.spared}/10).`
+        + (campOpen() ? `${got ? ` Renforts : ${got}.` : ''}${w.threat ? ` Laissé de côté : ${w.threat.text}${gone ? ` (${gone})` : ''}.` : ''}` : ` Campagne terminée ! ${campResult()}.`);
     } else if (missions.done) {
       camp.credits += campaign.WIN.single;
       delivered = `Campagne : +${campaign.WIN.single} crédits.`;
     }
     campaign.save(camp);
   }
-  // après une victoire de campagne : mission suivante, ou menu si c'était la dernière
-  const nextInCampaign = () => { if (campOpen()) startMission(campaign.current(camp).id, true); else openMenu(); };
+  // après une victoire de campagne : le menu, où choisir la mission suivante
+  const nextInCampaign = () => openMenu();
+
+  // conséquence « base sous le feu » : des obus tombent autour de l'aire d'envol, jamais dessus
+  let salvo = 20, incoming = []; // s avant la prochaine salve, obus en l'air
+  function bombard(dt) {
+    let hits = 0;
+    if (!threat?.shells || !missions.limited || missions.failed) { incoming = []; return hits; }
+    salvo -= dt;
+    if (salvo <= 0) {
+      salvo = 35 + Math.random() * 35;
+      missions.events.push('BASE SOUS LE FEU');
+      for (let i = 0; i < 5; i++) incoming.push(1 + i * 0.8 + Math.random() * 0.6);
+    }
+    incoming = incoming.map((t) => t - dt);
+    for (const t of incoming) {
+      if (t > 0) continue;
+      const a = Math.random() * 6.28, d = 20 + Math.random() * 45;
+      const p = new THREE.Vector3(baseInfo.pad.x + Math.cos(a) * d, 0, baseInfo.pad.z + Math.sin(a) * d);
+      p.y = getHeight(p.x, p.z) + 0.4;
+      effects.explode(p, false, 2.2, true);
+      if (drone.alive && drone.pos.distanceTo(p) < 8) hits += 2;
+    }
+    incoming = incoming.filter((t) => t > 0);
+    return hits;
+  }
 
   // mise en place d'une mission (ou vol libre) : objectifs neufs, premier drone sur la base
   // inCampaign : mission de la campagne, avec les drones de la réserve
   function startMission(id, inCampaign = false) {
-    bombs.clear(); relays.clear();
+    bombs.clear(); relays.clear(); replay.clear(); recog.clear(); post.clear(); spotter.clear(); showMap(false);
+    if (weather.mode === RANDOM) { applyForecast((inCampaign && campaign.skyFor(camp, id)) || draw()); weatherChanged(); showWeather(); }
+    threat = inCampaign ? campaign.threatOn(camp, id) : null;
+    setTension(threat); salvo = 20;
     run = inCampaign; runOver = false; delivered = '';
-    if (run) { camp.reserve = campaign.launchFleet(camp); camp.tries++; campaign.save(camp); }
-    if (id === 'free') missions.clear(); else missions.start(id, run ? camp.reserve : null);
+    if (run) { camp.reserve = campaign.launchFleet(camp, id); camp.tries++; campaign.save(camp); }
+    if (id === 'free') missions.clear(); else missions.start(id, run ? camp.reserve : null, threat);
     const first = missions.active?.first;
     if (first && first !== drone.type) { drone.setType(first); sensor = pickSensor(sensor, first); }
     respawn();
     showStatus('');
     reportT = 0; noticeT = 0; failShown = false;
+    dossier.hide(); photo.classList.add('hidden');
+    if (missions.plan) { // cible en ville : le dossier d'abord, le chronomètre part quand on le referme
+      const { plan } = missions, { traits } = crowd.target, pics = photos(kit, plan.target);
+      photo.src = pics.face; photo.classList.remove('hidden');
+      document.exitPointerLock?.();
+      dossier.show({ plan, traits, pics, fleet: fleetText(missions.fleet), key: (id) => `<kbd>${input.name(id)}</kbd>` });
+    }
   }
+  const photo = document.getElementById('m-photo');
+  const dossier = new Dossier(document.getElementById('dossier'), () => beginHunt());
+  function beginHunt() {
+    dossier.hide();
+    missions.time = 0;
+    sound.start(); input.lock();
+    say(`${input.name('up')} : décoller, puis ${input.name('view')} : caméra du VTOL`, 5);
+  }
+
+  // VTOL laissé en poste (carte du bourg) : on reprend un kamikaze à la base, il continue d'observer
+  function postVtol() {
+    if (drone.fixedWing || drone.trans > 0) { say(`PASSEZ D'ABORD EN VOL STATIONNAIRE (${input.name('mode')})`); return; }
+    const next = missions.limited ? pickType({ ...missions.stock, vtol: 0 }, strikeType === 'vtol' ? 'fpv' : strikeType) : 'fpv';
+    if (!next) { say('PLUS DE KAMIKAZE À LA BASE'); return; }
+    post.deploy(drone);
+    if (missions.limited) { missions.stock.vtol--; missions.posted++; }
+    drone.setType(next);
+    sensor = pickSensor(sensor, next);
+    respawn();
+    say(`VTOL EN POSTE${spotter.tag ? ' — IL SUIT LA PERSONNE MARQUÉE' : ' — personne n\'est marqué'} · touche 5 pour le reprendre`, 5);
+  }
+  function resumeVtol() {
+    const p = post.take();
+    if (missions.posted) { missions.stock.vtol++; missions.posted--; } // compte tenu aussi après la victoire, où `limited` est faux
+    drone.setType('vtol');
+    sensor = pickSensor(sensor, 'vtol');
+    respawn();
+    drone.takeOver(p.pos, p.yaw, p.charge);
+    setView('fpv');
+    const over = missions.done || missions.failed;
+    say(over ? `VTOL REPRIS EN MAIN — ramenez-le à la base, ${Math.round(Math.hypot(p.pos.x - baseInfo.pad.x, p.pos.z - baseInfo.pad.z))} m` : 'VTOL REPRIS EN MAIN', over ? 5 : 2);
+  }
+  // mission terminée : le VTOL en poste se reprend de partout, même après l'explosion du dernier kamikaze
+  const canRecover = () => !!post.active && (missions.done || !!missions.failed);
+  // un drone de reconnaissance vole, piloté ou en poste : sans lui, plus de position transmise
+  const reconUp = () => !!post.active || (!!drone.cfg.recon && drone.state === 'flying' && !link.lost && deadTime < 0);
+  // sources de bruit pour les habitants
+  const noises = () => [...(drone.state === 'flying' ? [{ pos: drone.pos, type: drone.type, throttle: drone.throttle }] : []), ...post.list];
+  const paved = (x, z) => { if (!map.peaceful) return false; const [u, v] = toUV(x, z); return onPlaza(u, v) || roadGap(u, v) < ROAD_HALF + WALK || wayNear(u, v).d < WAY_HALF; };
 
   let failShown = false;
   // annonces de la batterie, une seule fois par niveau et par vol
@@ -361,15 +519,26 @@ async function init() {
     say('RELAIS EN POSTE — à vous de choisir le drone suivant', 5);
   }
 
+  const bigMap = document.getElementById('bigmap');
+  function showMap(on) {
+    bigMap.classList.toggle('hidden', !on);
+    if (on) bigMap.querySelector('p').textContent = `Dernières positions connues · ${input.name('map')} : fermer`;
+  }
+
   const NAMES = { tank: 'char', apc: 'blindé', truck: 'camion' };
   // explosion d'une munition (charge du drone kamikaze ou grenade larguée) : dégâts, traces, bilan
-  function strike(pos, obstacle, water, w) {
+  // bomb : grenade qui frappe (null : le drone)
+  function strike(pos, obstacle, water, w, bomb = null) {
+    replay.mark(pos, bomb);
     effects.explode(pos, water, w.k);
     let res = { vehicles: [], damaged: [], soldiers: 0 };
     let objs = { destroyed: [], damaged: [] };
+    let folk = { target: false, hit: 0, cars: 0 }; // habitants du bourg
     const wasDone = missions.done;
     if (!water) {
       res = targets.blast(pos, obstacle, w);
+      if (crowd) folk = crowd.blast(pos, w.k);
+      if (missions.plan && !wasDone && !missions.failed) missions.hits += folk.hit;
       objs = missions.blast(pos, obstacle, w); // après les véhicules, dont certains sont des objectifs
       // dégâts permanents : trace sur l'obstacle percuté, cratère si l'explosion a lieu près du sol
       if (obstacle && !obstacle.owner && obstacle.t === 1) {
@@ -377,7 +546,8 @@ async function init() {
         damage.markAt(pos, normal, (2.4 + Math.random() * 0.8) * Math.sqrt(w.k));
       }
       const g = getHeight(pos.x, pos.z);
-      if (pos.y - g < 3 && !(obstacle && obstacle.owner)) {
+      if (pos.y - g < 3 && paved(pos.x, pos.z)) damage.markAt(new THREE.Vector3(pos.x, g + 0.14, pos.z), new THREE.Vector3(0, 1, 0), 3 * Math.sqrt(w.k)); // chaussée noircie, pas de cratère
+      else if (pos.y - g < 3 && !(obstacle && obstacle.owner)) {
         const k = (1 - Math.max(0, pos.y - g) / 3) * w.crater; // plus faible si la charge explose en l'air
         deformCrater(pos.x, pos.z, (1.2 + 0.4 * k) * Math.max(0.5, w.crater), 0.5 * k);
         grass.rebuild();
@@ -389,22 +559,34 @@ async function init() {
     }
     for (const d of objs.damaged) hits.push(`${d.name} endommagé — structure ${Math.round(d.left * 100)} %`);
     if (res.soldiers) hits.push(`${res.soldiers} soldat${res.soldiers > 1 ? 's' : ''} neutralisé${res.soldiers > 1 ? 's' : ''}`);
+    if (folk.target) hits.push('cible neutralisée');
+    if (folk.hit) {
+      hits.push(`${count(folk.hit, 'passant touché', 'passants touchés')} (−${PENALTY.bystander * folk.hit})`);
+      if (campOpen()) { camp.credits = Math.max(0, camp.credits - PENALTY.credits * folk.hit); campaign.save(camp); }
+    }
+    if (folk.cars) hits.push(count(folk.cars, 'voiture brûlée', 'voitures brûlées'));
     if (!missions.active?.recon) {
-      const gain = earn({ vehicles: res.vehicles, soldiers: res.soldiers, objectives: objs.destroyed.length });
+      const gain = earn({ vehicles: res.vehicles, soldiers: res.soldiers, objectives: objs.destroyed.length + (folk.target ? 1 : 0) });
       if (gain) hits.push(gain);
     }
     const won = missions.done && !wasDone;
     if (won) hits.push(missionSummary());
-    return { hits, won, kill: objs.destroyed.length || res.vehicles.length || res.soldiers };
+    return { hits, won, wrong: folk.hit && !folk.target, kill: objs.destroyed.length || res.vehicles.length || res.soldiers || folk.target };
   }
 
-  const missionSummary = () => `drones perdus : ${missions.lost}/${missions.total} · ${clock2(missions.time)}`;
+  const missionSummary = () => (missions.plan ? huntSummary() : lossSummary());
+  function huntSummary() {
+    const { total, parts } = missions.rating, why = [[parts.hit, 'passants touchés'], [parts.alerted, 'cible alertée'], [parts.drones, 'drones en plus'], [parts.time, 'temps']].filter(([n]) => n).map(([n, t]) => `${t} −${-n}`);
+    return `Note ${total}/100${why.length ? ` (${why.join(', ')})` : ''} · ${clock2(missions.time)}`;
+  }
+  const lossSummary = () => `drones perdus : ${missions.lost}/${missions.total} · ${clock2(missions.time)}`;
 
   // impact d'une grenade larguée : bilan affiché sous le compas, le drone continue de voler
   let reportT = 0;
   const report = document.getElementById('report');
   function onBomb(b) {
-    const r = strike(b.pos, b.obstacle, b.water, WEAPONS[b.weapon]);
+    const r = strike(b.pos, b.obstacle, b.water, WEAPONS[b.weapon], b.mesh);
+    if (r.kill) replayHint = 6;
     const text = r.won ? 'MISSION ACCOMPLIE — ' + r.hits.join(' · ')
       : r.hits.length ? 'IMPACT — ' + r.hits.join(' · ') : 'IMPACT — aucune cible touchée';
     report.textContent = text;
@@ -430,6 +612,7 @@ async function init() {
     shake = 0.8;
     drone.root.visible = false;
     if (r.won) showStatus('MISSION ACCOMPLIE', hits.join(' · '), 'win');
+    else if (r.wrong) showStatus('MAUVAISE PERSONNE', hits.join(' · '), 'dead');
     else if (hits.length) showStatus(r.kill ? 'CIBLE ATTEINTE' : 'CIBLE TOUCHÉE', hits.join(' · '), 'hit');
     else showStatus(ev.shot ? 'DRONE ABATTU' : drone.empty && !link.lost ? 'BATTERIE VIDE' : link.lost ? 'SIGNAL PERDU' : 'DRONE DÉTRUIT',
       ev.water ? 'Le drone est tombé dans la rivière' : ev.shot ? 'Touché par des tirs ennemis'
@@ -439,33 +622,113 @@ async function init() {
     statusHold = hits.length ? hits.join(' · ') : '';
   }
 
+  // ---- Replay de la dernière frappe : le jeu est en pause pendant qu'il passe
+  const replayBox = document.getElementById('replay');
+  let replayHint = 0; // s : rappel de la touche après une grenade au but
+  function toggleReplay() {
+    if (replay.on) { endReplay(); return; }
+    if (!start.classList.contains('hidden')) return;
+    if (!replay.start()) { say(replay.last ? 'REPLAY PRÊT DANS UN INSTANT' : 'AUCUNE FRAPPE À REVOIR', 1.5); return; }
+    replayHint = 0;
+    showMap(false);
+    replayBox.classList.remove('hidden');
+    replayBox.querySelector('span').textContent = `${input.name('replay')} : passer`;
+    document.body.classList.add('replay');
+    applySensor();
+  }
+  function endReplay() {
+    replay.stop();
+    replayBox.classList.add('hidden');
+    document.body.classList.remove('replay');
+    applySensor();
+  }
+  function replayFrame(dt) {
+    const more = replay.update(dt);
+    grade.uniforms.interf.value = 0; grade.uniforms.snow.value = 0; grade.uniforms.wet.value = 0;
+    grade.uniforms.time.value += dt;
+    updateScenery(dt, shadowCenter.copy(replay.last.pos));
+    sound.listen(camera);
+    sound.update(dt, drone, link, missions.air);
+    renderFrame(dt);
+    if (!more) endReplay();
+  }
+  // décor qui dépend de la caméra ; center : autour de quoi les ombres sont précises
+  function updateScenery(dt, center) {
+    forest.update(dt, camera.position);
+    grass.update(dt, camera.position);
+    rain.update(dt, camera.position);
+    lods.forEach((l) => l.update(camera.position));
+    meshLods.update(dt, camera.position);
+    sunShadows.update(dt, center);
+    sky.position.copy(camera.position);
+    water.update(dt, renderer, camera, [grass.mesh]);
+  }
+
   // ---- Post-traitement
-  const target = new THREE.WebGLRenderTarget(innerWidth * pr, innerHeight * pr, { type: THREE.HalfFloatType, samples: 4 });
+  const target = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
   const gtao = new AOPass(scene, camera, innerWidth, innerHeight);
-  gtao.updateGtaoMaterial({ radius: 2.0, distanceExponent: 1.5, thickness: 3, scale: 1.0, samples: 8 });
   gtao.blendIntensity = 0.9;
   composer.addPass(gtao);
+  // halo des feux, explosions et tirs, calculé avant la tonalité : seules les sources plus claires que le ciel débordent
+  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.35, 0.5, 1.6);
+  // un pixel invalide (NaN) ou infini ne doit pas passer dans le flou du halo : il y deviendrait un grand carré noir
+  bloom.materialHighPassFilter.fragmentShader = bloom.materialHighPassFilter.fragmentShader
+    .replace(/(vec4 texel = texture2D\(\s*tDiffuse, vUv\s*\);)/, '$1\nif (!(texel.r + texel.g + texel.b < 1.0e5)) texel = vec4(0.0);');
+  composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
-  composer.setSize(innerWidth, innerHeight);
+
+  // ---- Réglages graphiques, applicables en jeu
+  const opt = () => resolve(gfx, gpuGuess);
+  let applied = {};
+  function applyResolution() {
+    const r = Math.min(devicePixelRatio, opt().scale) * (gfx.mode === 'auto' ? autoScale.scale : 1);
+    renderer.setPixelRatio(r);
+    renderer.setSize(innerWidth, innerHeight);
+    composer.setPixelRatio(r);
+    composer.setSize(innerWidth, innerHeight);
+  }
+  function applyGraphics() {
+    const o = opt(), changed = (k) => applied[k] !== o[k];
+    // anticrénelage : seulement sur l'image où la scène est dessinée (voir renderFrame)
+    if (changed('msaa')) { composer.renderTarget2.dispose(); composer.renderTarget2.samples = o.msaa; }
+    if (changed('shadows')) sunShadows.setLevel(o.shadows);
+    if (changed('ao')) gtao.setPrecise(o.ao === 2);
+    if (changed('detail')) { forest.setDetail(o.detail); [...lods, meshLods, rain].forEach((l) => l.setDetail(o.detail)); groundUniforms.uSimple.value = o.detail ? 0 : 1; }
+    if (changed('grass')) grass.setLevel(o.grass);
+    if (changed('water')) water.setLevel(o.water);
+    applied = { ...o };
+    autoScale.reset();
+    applyResolution();
+    applySensor();
+  }
+  function setGraphics(s) { gfx = s; saveSettings(s); applyGraphics(); showGraphics(); }
+  function renderFrame(dt) {
+    composer.readBuffer = composer.renderTarget2; composer.writeBuffer = composer.renderTarget1;
+    composer.render(dt);
+  }
 
   // ---- Caméra
-  let view = 'chase';
+  let view = 'chase'; // chase : poursuite, base : depuis la base, fpv et drop : caméras du drone
+  const videoView = () => view === 'fpv' || view === 'drop';
   let sensor = night.on ? 'ir' : 'day'; // capteur choisi (vues FPV et largage)
-  let aoOn = true;                      // occlusion ambiante demandée par le joueur (touche G)
   // réglages de rendu du capteur actif ; la vue poursuite n'est pas une caméra du drone : toujours une vue normale
   function applySensor() {
-    const s = view === 'chase' ? 'day' : sensor;
+    const outside = !videoView() || !!replay.on; // vue qui n'est pas celle d'une caméra du drone
+    const s = outside ? 'day' : sensor;
     sensorUniforms.uSensor.value = SENSOR_ID[s];
-    renderer.toneMappingExposure = !night.on ? 1 : view === 'chase' ? CHASE_GAIN : s === 'ir' ? IR_GAIN : 1;
-    const video = view !== 'chase';
+    renderer.toneMappingExposure = !night.on ? 1 : outside ? CHASE_GAIN : s === 'ir' ? IR_GAIN : 1;
+    const video = !outside;
     grade.uniforms.mono.value = SENSOR_ID[s];
     grade.uniforms.grain.value = !video ? 0.025 : s === 'ir' && night.on ? 0.16 : night.on && s === 'day' ? 0.13 : 0.09;
     grade.uniforms.saturation.value = video ? 0.65 : 0.82;
-    gtao.enabled = aoOn && !night.on && s !== 'thermal'; // invisible la nuit et en thermique, mais coûteuse
+    gtao.enabled = opt().ao > 0 && !night.on && s !== 'thermal'; // invisible la nuit et en thermique, mais coûteuse
+    bloom.enabled = opt().bloom > 0 && s !== 'thermal';
+    bloom.threshold = night.on ? 0.25 : 1.6; // la nuit, feux et tirs débordent bien plus
+    bloom.strength = night.on ? 0.6 : 0.35;
     renderer.shadowMap.autoUpdate = s !== 'thermal';     // pas d'ombres portées en thermique
     missions.sensor = s;
   }
@@ -483,13 +746,33 @@ async function init() {
   const camPos = new THREE.Vector3().copy(drone.pos).add(new THREE.Vector3(0, 2, 5));
   const tmp = new THREE.Vector3();
 
+  const basis = new THREE.Matrix4(), baseQ = new THREE.Quaternion(), up0 = new THREE.Vector3(0, 1, 0);
+  let baseFov = 60, baseZoom = 1, baseCut = true; // baseCut : changement de vue, sans transition
   const acroUp = new THREE.Vector3(), camUpVec = new THREE.Vector3(0, 1, 0);
+  // caméra de poursuite : ramenée vers le drone si un mur les sépare, pour ne jamais se retrouver dans un bâtiment
+  const chaseCamera = () => {
+    const u = colliders.clearTo(drone.pos, camPos, 0.3);
+    camera.position.lerpVectors(drone.pos, camPos, u);
+    if (u < 1) camera.position.y += 0.35 * (1 - u); // très près : légèrement au-dessus du drone
+  };
   function updateCamera(dt, inp) {
     // outil de développement : game.debugCam = { pos: Vector3, at: Vector3 } fige la caméra
     const dbg = window.game?.debugCam;
     if (dbg) { camera.position.copy(dbg.pos); camera.lookAt(dbg.at); return; }
     const f = drone.forward;
-    if (deadTime >= 0 && view === 'chase') {
+    if (view === 'base') {
+      // depuis un poste d'observation près de l'aire d'envol : la caméra suit le drone (ou son épave) et zoome pour le garder visible
+      const at = deadTime >= 0 ? wreck : drone.root.position;
+      camera.position.copy(lookout);
+      const d = camera.position.distanceTo(at), turn = 1 - Math.exp(-10 * dt);
+      basis.lookAt(camera.position, at, up0);
+      camera.quaternion.slerp(baseQ.setFromRotationMatrix(basis), baseCut ? 1 : turn);
+      const fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(16 / d)), 4, 60) / baseZoom;
+      baseFov = baseCut ? fov : baseFov + (fov - baseFov) * (1 - Math.exp(-3 * dt));
+      baseCut = false;
+      camera.fov = baseFov; camera.updateProjectionMatrix();
+      camPos.copy(drone.pos).addScaledVector(f, -4).add(tmp.set(0, 2, 0)); // prête pour le retour en poursuite
+    } else if (deadTime >= 0 && view === 'chase') {
       // le drone est détruit : la caméra reste en place et regarde l'épave
       camera.position.copy(camPos);
       if (shake > 0) {
@@ -509,7 +792,7 @@ async function init() {
       camPos.y = Math.max(camPos.y, getHeight(camPos.x, camPos.z) + 0.5);
       camUpVec.lerp(up, 1 - Math.exp(-5 * dt)).normalize();
       camera.up.copy(camUpVec);
-      camera.position.copy(camPos);
+      chaseCamera();
       camera.lookAt(dir.multiplyScalar(4).add(drone.pos));
       camera.up.set(0, 1, 0); // les autres vues gardent la verticale
     } else if (view === 'chase') {
@@ -521,7 +804,7 @@ async function init() {
         .add(new THREE.Vector3(0, Math.sin(camElev) * dist + 0.4, 0));
       camPos.lerp(tmp, 1 - Math.exp(-8 * dt));
       camPos.y = Math.max(camPos.y, getHeight(camPos.x, camPos.z) + 0.5);
-      camera.position.copy(camPos);
+      chaseCamera();
       camera.lookAt(tmp.copy(drone.pos).addScaledVector(f, 1.5).add(new THREE.Vector3(0, 0.3, 0)));
     } else if (view === 'drop') {
       // caméra de largage : nacelle stabilisée, verticale, le haut de l'image vers l'avant du drone
@@ -530,21 +813,23 @@ async function init() {
       camPos.copy(camera.position);
     } else {
       const stab = stabilized();
-      if (stab) gimbalTilt = THREE.MathUtils.clamp(gimbalTilt - inp.mdy * 0.002, -1.4, 1.1);
+      if (spotter.active) { /* nacelle du VTOL : spotter.js */ } else if (stab) gimbalTilt = THREE.MathUtils.clamp(gimbalTilt - inp.mdy * 0.002, -1.4, 1.1);
       else fpvTilt = THREE.MathUtils.clamp(fpvTilt - inp.mdy * 0.002, -0.6, 1.1);
       gimbal = THREE.MathUtils.clamp(gimbal + (stab ? dt : -dt) / 0.3, 0, 1);
       // fixée au châssis : elle suit exactement l'assiette du drone ; stabilisée : le cap, et un peu de l'inclinaison
       camera.quaternion.copy(drone.q).multiply(camTiltQ.setFromAxisAngle(xAxis, fpvTilt));
       camera.quaternion.slerp(gimbalQ.setFromEuler(gimbalE.set(gimbalTilt + drone.pitch * GIMBAL_LEAN, drone.yaw, drone.roll * GIMBAL_LEAN, 'YXZ')), gimbal);
       camera.position.copy(drone.root.position).add(tmp.fromArray(drone.cfg.fpv).applyQuaternion(drone.q));
+      if (spotter.able) spotter.look(camera);
       camPos.copy(camera.position);
     }
   }
 
   function setView(v) {
     if (v === 'drop' && !drone.dropper) v = 'chase'; // réservée aux largueurs
+    if (v === 'base' && view !== 'base') { baseCut = true; baseZoom = 1; }
     view = v;
-    const video = v !== 'chase';
+    const video = videoView();
     drone.root.visible = !video && drone.alive;
     camera.fov = v === 'fpv' ? 95 : v === 'drop' ? dropFov : 72;
     camera.updateProjectionMatrix();
@@ -603,7 +888,7 @@ async function init() {
       dropMark.firstElementChild.textContent = `impact ${pr.time.toFixed(1)} s`;
     } else dropMark.style.display = 'none';
     dropMark.classList.toggle('empty', drone.bombs === 0);
-    dropInfo.textContent = `HAUT. ${alt.toFixed(0)} m · ${drone.bombs}/${drone.cfg.bombs} ${w.name} · F : larguer · molette : zoom ×${(55 / dropFov).toFixed(1)}`;
+    dropInfo.textContent = `HAUT. ${alt.toFixed(0)} m · ${drone.bombs}/${drone.cfg.bombs} ${w.name} · ${input.name('fire')} : larguer · molette : zoom ×${(55 / dropFov).toFixed(1)}`;
   }
 
   // ---- Aide à l'interception (intercepteur seulement) : cible désignée, point de rencontre, guidage
@@ -649,6 +934,37 @@ async function init() {
     el.style.left = `${(x * 0.5 + 0.5) * innerWidth}px`; el.style.top = `${(-y * 0.5 + 0.5) * innerHeight}px`;
     el.classList.toggle('off', off); el.classList.toggle('left', x > 0.6);
   }
+  // vue de la base : le drone n'est parfois qu'un point, un repère l'entoure
+  const baseMark = document.getElementById('base-mark');
+  let masked = false, maskNext = 0;
+  function updateBaseMark() {
+    const on = view === 'base' && drone.alive && drone.state === 'flying';
+    baseMark.classList.toggle('hidden', !on);
+    if (!on) return;
+    camera.updateMatrixWorld();
+    pin(baseMark, drone.pos, true);
+    if (clock.elapsedTime > maskNext) { maskNext = clock.elapsedTime + 0.25; masked = !recog.sees(lookout, drone.pos.x, drone.pos.y, drone.pos.z); }
+    baseMark.classList.toggle('masked', masked);
+    baseMark.firstElementChild.textContent = `${Math.round(camera.position.distanceTo(drone.pos))} m${masked ? ' · masqué' : ''}`;
+  }
+  // personne marquée : même repère dans toutes les vues et sur tous les drones
+  const tagMark = document.getElementById('tag-mark');
+  function updateTag() {
+    const t = spotter.shown, on = !!t && start.classList.contains('hidden');
+    tagMark.classList.toggle('hidden', !on);
+    if (!on) return;
+    camera.updateMatrixWorld();
+    pin(tagMark, tagP.set(t.x, t.y + 1, t.z), true);
+    tagMark.classList.toggle('stale', !t.live);
+    tagMark.firstElementChild.textContent = spotter.label(deadTime < 0 ? drone.pos : camera.position);
+  }
+  const tagP = new THREE.Vector3(), aimed = new THREE.Vector3();
+  // point regardé par la caméra zoom, au sol : c'est là que les ombres doivent être précises
+  function lookedAt(out) {
+    camera.getWorldDirection(out);
+    const d = Math.min(900, out.y < -0.02 ? (camera.position.y - drone.ground) / -out.y : 900);
+    return out.multiplyScalar(d).add(camera.position).setY(drone.ground);
+  }
   function updateIntercept() {
     const on = icActive() && !!prey?.airborne;
     ic.root.classList.toggle('hidden', !on);
@@ -662,8 +978,8 @@ async function init() {
     if (meet) pin(ic.lead, meet.point, false); else ic.lead.style.display = 'none';
     const ready = !guided && inRange();
     ic.root.classList.toggle('ready', ready); ic.root.classList.toggle('guided', guided);
-    ic.info.textContent = guided ? `GUIDAGE — contact dans ${meet ? meet.time.toFixed(1) : '—'} s · X : reprendre la main`
-      : ready ? 'À PORTÉE — X : GUIDAGE AUTOMATIQUE' : `${prey.name} — visez le repère vert`;
+    ic.info.textContent = guided ? `GUIDAGE — contact dans ${meet ? meet.time.toFixed(1) : '—'} s · ${input.name('guide')} : reprendre la main`
+      : ready ? `À PORTÉE — ${input.name('guide')} : GUIDAGE AUTOMATIQUE` : `${prey.name} — visez le repère vert`;
   }
 
   // ---- Choix du drone (à la base)
@@ -676,10 +992,11 @@ async function init() {
     d.dataset.type = k;
     d.innerHTML = `<kbd>${i + 1}</kbd><b></b><i></i><em></em><small></small>`;
     d.querySelector('b').textContent = t.name;
-    d.querySelector('small').textContent = t.desc;
+    d.querySelector('small').textContent = input.text(t.desc);
     hangarList.appendChild(d);
   });
   function selectType(k) {
+    if (k === 'vtol' && post.active) { resumeVtol(); return; }
     if (k === drone.type) return;
     if (!missions.available(k)) {
       report.textContent = `${DRONE_TYPES[k].name.toUpperCase()} : AUCUN DISPONIBLE`; report.className = ''; reportT = 2.5;
@@ -688,9 +1005,10 @@ async function init() {
     drone.setType(k);
     if (k !== 'relay') strikeType = k;
     drone.spawn(baseInfo.pad, baseInfo.yaw);
+    spotter.reset();
     guided = false; prey = null;
     fpvTilt = drone.cfg.camUp ?? 0.17; gimbalTilt = 0; gimbal = drone.type === 'interceptor' ? 1 : 0;
-    link.rangeK = drone.cfg.range;
+    link.rangeK = drone.cfg.range * (threat?.radio ?? 1);
     sensor = pickSensor(sensor, k);
     setView(view);
   }
@@ -699,9 +1017,10 @@ async function init() {
   loading.classList.add('hidden');
   start.classList.remove('hidden');
   const missionList = document.getElementById('missions');
-  for (const m of MISSIONS) {
+  for (const m of [...MISSIONS, ...SPECIAL]) {
     const b = document.createElement('button');
     b.dataset.mission = m.id;
+    if (m.special) b.className = 'special';
     b.innerHTML = '<b></b><span></span><em></em>';
     b.querySelector('b').textContent = m.name;
     b.querySelector('span').textContent = m.hint;
@@ -710,18 +1029,21 @@ async function init() {
   const resumeHint = document.getElementById('resume-hint');
   resumeHint.classList.add('hidden');
   let started = false;
+  function closeMenu() { controls.close(); start.classList.add('hidden'); if (!dossier.open) input.lock(); }
   function openMenu() {
+    showMap(false);
     document.exitPointerLock?.();
     resumeHint.classList.remove('hidden');
     for (const b of start.querySelectorAll('button[data-mission]')) b.classList.toggle('current', !run && b.dataset.mission === (missions.active?.id ?? 'free'));
-    cb.go.classList.toggle('current', run);
+    cb.go.forEach((b) => b.classList.toggle('current', run && b.dataset.id === missions.active?.id));
     confirmNew = false; showCampaign();
     start.classList.remove('hidden');
+    if (run && missions.done && campOpen()) cb.go[0].focus({ preventScroll: true });
   }
   const levelButtons = start.querySelectorAll('button[data-level]');
   // ---- Campagne dans le menu
   const campBox = document.getElementById('campaign');
-  const cb = { go: campBox.querySelector('[data-campaign=go]'), fresh: campBox.querySelector('[data-campaign=new]'), shop: campBox.querySelector('.c-shop'), credits: campBox.querySelector('.c-credits'), buy: campBox.querySelector('.c-buy') };
+  const cb = { go: [...campBox.querySelectorAll('[data-campaign=go]')], fresh: campBox.querySelector('[data-campaign=new]'), shop: campBox.querySelector('.c-shop'), credits: campBox.querySelector('.c-credits'), buy: campBox.querySelector('.c-buy') };
   const BUY_NAMES = { fpv: 'FPV', mavic: 'Mavic', bomber: 'Bomb.', wing: 'Aile', vtol: 'VTOL', relay: 'Relais', interceptor: 'Interc.' };
   for (const t of TYPE_ORDER) {
     const b = document.createElement('button');
@@ -731,19 +1053,23 @@ async function init() {
   }
   let confirmNew = false;
   function showCampaign() {
-    const def = camp && campaign.current(camp), n = campaign.ORDER.length;
-    const [title, hint, extra] = !camp ? ['Campagne', `Enchaîner les ${n} missions avec une réserve de drones à préserver`, 'Commencer']
-      : def ? [`Campagne ${camp.step + 1}/${n} — ${def.name}`, def.hint, `Engagés : ${fleetText(campaign.launchFleet(camp))}`]
-        : ['Campagne terminée', campResult(), 'Cliquer pour en commencer une autre'];
-    cb.go.querySelector('b').textContent = title;
-    cb.go.querySelector('span').textContent = hint;
-    cb.go.querySelector('em').textContent = extra;
-    cb.fresh.classList.toggle('hidden', !def);
+    const list = camp ? campaign.offers(camp) : [], open = list.length > 0;
+    const fill = (b, id, ...texts) => { b.dataset.id = id; ['b', 'span', 'em', 'i'].forEach((q, i) => { b.querySelector(q).textContent = texts[i] ?? ''; }); };
+    cb.go[1].classList.toggle('hidden', list.length < 2);
+    if (!camp) fill(cb.go[0], '', 'Campagne', `${campaign.LENGTH} étapes, deux missions au choix à chaque fois, une réserve de drones à préserver`, 'Commencer');
+    else if (!open) fill(cb.go[0], '', 'Campagne terminée', campResult(), 'Cliquer pour en commencer une autre');
+    list.forEach((m, i) => {
+      const other = list[1 - i], sky = campaign.skyFor(camp, m.id);
+      fill(cb.go[i], m.id, `${camp.step + 1}/${campaign.LENGTH} — ${m.name}`, m.hint,
+        `${weather.mode === RANDOM && sky ? `${WEATHERS[sky].name} · ` : ''}${fleetText(campaign.launchFleet(camp, m.id))}`,
+        other && camp.step + 1 < campaign.LENGTH ? `Si vous laissez l'autre : ${campaign.THREATS[other.id].text}` : '');
+    });
+    cb.fresh.classList.toggle('hidden', !open);
     cb.fresh.textContent = confirmNew ? 'Tout effacer ?' : 'Recommencer';
-    cb.shop.classList.toggle('hidden', !def);
-    if (!def) return;
+    cb.shop.classList.toggle('hidden', !open);
+    if (!open) return;
     const busy = run && missions.active && !missions.done && !missions.failed; // renforts : pas au milieu d'une mission de campagne
-    cb.credits.innerHTML = `<b>${camp.credits} crédits</b> — ${busy ? 'renforts indisponibles pendant la mission' : 'renforts. Tout ce que vous détruisez en rapporte, même en vol libre.'}`;
+    cb.credits.innerHTML = `<b>${camp.credits} crédits</b> — ${busy ? 'renforts indisponibles pendant la mission' : 'renforts. Tout ce que vous détruisez en rapporte.'}${camp.threat ? `<br><u>En ce moment : ${campaign.THREATS[camp.threat].text}.</u>` : ''}`;
     for (const b of cb.buy.children) {
       const t = b.dataset.buy;
       b.querySelector('b').textContent = `${BUY_NAMES[t]} × ${camp.reserve[t]}`;
@@ -754,7 +1080,7 @@ async function init() {
   showCampaign();
   const showLevel = () => {
     levelButtons.forEach((b) => b.classList.toggle('current', b.dataset.level === difficulty.key));
-    for (const m of MISSIONS) { // dotations du niveau choisi
+    for (const m of [...MISSIONS, ...SPECIAL]) { // dotations du niveau choisi
       missionList.querySelector(`[data-mission=${m.id}] em`).textContent = fleetText(fleetFor(m, difficulty.key)) + (m.limit ? ` · ${m.limit / 60} min` : '');
     }
   };
@@ -763,28 +1089,69 @@ async function init() {
   const timeButtons = start.querySelectorAll('button[data-time]');
   const showTime = () => timeButtons.forEach((b) => b.classList.toggle('current', (b.dataset.time === 'night') === night.on));
   showTime();
-  applySensor();
+  const weatherButtons = start.querySelectorAll('button[data-weather]');
+  weatherButtons.forEach((b) => { b.title = WEATHERS[b.dataset.weather]?.hint ?? 'Tirée au sort à chaque mission'; });
+  const showWeather = () => {
+    weatherButtons.forEach((b) => b.classList.toggle('current', b.dataset.weather === weather.mode));
+    document.getElementById('weather-hint').textContent = weather.mode === RANDOM ? `En ce moment : ${weather.name.toLowerCase()}` : weather.hint;
+  };
+  showWeather();
+  const gfxButtons = start.querySelectorAll('button[data-gfx]'), gfxList = document.getElementById('gfx-list');
+  document.getElementById('gfx-gpu').textContent = `Auto : ${MODES[gpuGuess]} sur ce PC`;
+  document.getElementById('gfx-gpu').title = gpuName;
+  for (const k in OPTIONS) {
+    const b = document.createElement('button');
+    b.dataset.gfxOption = k;
+    gfxList.appendChild(b);
+  }
+  function showGraphics() {
+    gfxButtons.forEach((b) => b.classList.toggle('current', b.dataset.gfx === gfx.mode));
+    document.getElementById('gfx-more').textContent = gfx.mode === 'custom' ? 'Personnalisé…' : 'Détails…';
+    document.getElementById('gfx-more').classList.toggle('current', gfx.mode === 'custom');
+    for (const b of gfxList.children) {
+      const { name, choices } = OPTIONS[b.dataset.gfxOption];
+      b.textContent = `${name} : ${choices.find(([v]) => v === opt()[b.dataset.gfxOption])[1]}`;
+    }
+  }
+  applyGraphics();
+  showGraphics();
   const soundButtons = start.querySelectorAll('button[data-sound]');
   const showSound = () => soundButtons.forEach((b) => b.classList.toggle('current', b.dataset.sound === sound.level));
   showSound();
+  // ---- Écran des commandes, et textes qui citent une touche
+  const controls = new ControlsPanel(document.getElementById('controls'), input, () => {
+    showHelp(document.getElementById('help'), input);
+    document.getElementById('menu-key').textContent = input.keyName(input.bindings.keys.menu[0]);
+    for (const d of hangarList.children) d.querySelector('small').textContent = input.text(DRONE_TYPES[d.dataset.type].desc);
+    panelKey = '';
+  });
   start.addEventListener('click', (e) => {
     sound.start(); // autorisé par le navigateur à partir du premier clic
     const sb = e.target.closest('button[data-sound]');
+    if (e.target.closest('#open-controls')) { controls.open(); return; }
     if (sb) { sound.setLevel(sb.dataset.sound); showSound(); return; }
     const lv = e.target.closest('button[data-level]');
     if (lv) { setDifficulty(lv.dataset.level); showLevel(); return; } // le menu reste ouvert
     const mb = e.target.closest('button[data-map]');
     if (mb) { // le monde n'est construit qu'au chargement : on recharge la page sur le nouveau terrain
-      if (mb.dataset.map !== map.key && setMap(mb.dataset.map)) location.reload();
+      if (mb.dataset.map !== map.key && setMap(mb.dataset.map)) { if (map.peaceful) setPlace(null, ''); location.reload(); }
       return;
     }
+    const gb = e.target.closest('button[data-gfx]');
+    if (gb) { setGraphics({ mode: gb.dataset.gfx }); return; }
+    const go = e.target.closest('button[data-gfx-option]');
+    if (go) { setGraphics(cycle(gfx, gpuGuess, go.dataset.gfxOption)); return; }
+    if (e.target.closest('#gfx-more')) { gfxList.classList.toggle('hidden'); return; }
+    if (e.target.closest('#gfx-list')) return;
+    const wb = e.target.closest('button[data-weather]');
+    if (wb) { setWeather(wb.dataset.weather); weatherChanged(); showWeather(); return; }
     const tb = e.target.closest('button[data-time]');
     if (tb) {
       const on = tb.dataset.time === 'night';
       if (on !== night.on) {
         setNight(on);
         sensor = on ? 'ir' : 'day';
-        applyNight(); applySensor();
+        applyAmbience(); applySensor();
       }
       showTime();
       return;
@@ -803,18 +1170,28 @@ async function init() {
     if (e.target.closest('.c-shop')) return; // un clic à côté d'un bouton de renfort ne ferme pas le menu
     const b = e.target.closest('button[data-mission]');
     if (cp) {
-      if (!campOpen()) camp = campaign.newCampaign(difficulty.key);
-      startMission(campaign.current(camp).id, true);
+      if (!campOpen()) { // première campagne : on voit d'abord les deux missions proposées
+        camp = campaign.newCampaign(difficulty.key); campaign.save(camp); showCampaign();
+        return;
+      }
+      if (map.peaceful) { travel(null, `campaign:${cp.dataset.id}`); return; }
+      startMission(cp.dataset.id, true);
       missionPanel.classList.remove('compact');
     } else if (b) {
       // nouvelle mission (ou vol libre) : objectifs remis en place, drone neuf sur la base
-      startMission(b.dataset.mission);
+      const id = b.dataset.mission, town = SPECIAL.some((m) => m.id === id);
+      if (town !== !!map.peaceful) { travel(town ? 'town' : null, id); return; }
+      startMission(id);
       missionPanel.classList.remove('compact');
     } else if (!started && e.target.closest('.panel')) return; // premier lancement : choisir dans le menu
     started = true;
-    start.classList.add('hidden');
-    renderer.domElement.requestPointerLock?.();
+    closeMenu();
   });
+  // la mission demandée se joue sur une autre carte : la page se recharge, puis la mission démarre
+  function travel(where, id) {
+    if (setPlace(where, id)) location.reload();
+    else say('CHANGEMENT DE CARTE IMPOSSIBLE — stockage du navigateur désactivé', 5);
+  }
 
   // ---- Ordre de mission et objectifs (coin supérieur droit)
   const missionPanel = document.getElementById('mission');
@@ -835,7 +1212,7 @@ async function init() {
     if (key !== panelKey) {
       panelKey = key;
       mp.title.textContent = `${run ? 'CAMPAGNE' : 'MISSION'} ${missions.done ? 'ACCOMPLIE ' : missions.failed ? 'ÉCHOUÉE ' : ''}— ${m.name.toUpperCase()}`;
-      mp.brief.textContent = delivered || m.brief;
+      mp.brief.textContent = (missions.plan && missions.done ? `${missionSummary()}. ` : '') + (delivered || missions.brief || input.text(m.brief));
       mp.obj.innerHTML = '';
       for (const o of missions.objs) {
         const d = document.createElement('div');
@@ -846,45 +1223,90 @@ async function init() {
       }
     }
     const left = missions.remaining;
-    mp.foot.textContent = `${n}/${total} ${m.recon ? 'transmis' : 'détruits'} · drones : ${missions.total - missions.lost}/${missions.total}${missions.posted ? ` (${missions.posted} relais en poste)` : ''} · `
+    mp.foot.textContent = `${missions.plan ? `passants touchés : ${missions.hits}` : `${n}/${total} ${m.recon ? 'transmis' : 'détruits'}`} · drones : ${missions.total - missions.lost}/${missions.total}${missions.posted ? ` (${missions.posted} ${missions.plan ? 'VTOL' : 'relais'} en poste)` : ''} · `
       + (left === null ? clock2(missions.time) : `${m.deadline} dans ${clock2(left)}`)
-      + (missions.done ? (run ? (campOpen() ? ' · Entrée : mission suivante · Tab : renforts' : ' · Tab : menu') : ' · Tab : menu') : missions.failed ? ' · Entrée : recommencer' : '');
+      + (missions.done ? (run && campOpen() ? ` · ${input.name('respawn')} : choisir la mission suivante` : `${canRecover() ? ` · ${input.name('respawn')} : reprendre le VTOL` : ''} · ${input.name('menu')} : menu`) : missions.failed ? ` · ${input.name('respawn')} : recommencer` : '');
   }
   let notice = '', noticeT = 0;
   renderer.domElement.addEventListener('click', () => {
-    if (!input.locked) renderer.domElement.requestPointerLock?.();
+    sound.start();
+    if (!dossier.open) input.lock();
   });
 
   addEventListener('resize', () => {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setSize(innerWidth, innerHeight);
-    composer.setSize(innerWidth, innerHeight);
+    applyResolution();
   });
+
+  // ---- Mission demandée avant un changement de carte
+  const pending = takePending();
+  if (pending || map.peaceful) {
+    const [, camping, id] = /^(campaign:)?(.*)$/.exec(pending || 'manhunt');
+    const known = id === 'free' || [...MISSIONS, ...SPECIAL].some((m) => m.id === id);
+    if (known && (!camping || campOpen()) && SPECIAL.some((m) => m.id === id) === !!map.peaceful) {
+      startMission(id, !!camping);
+      started = true;
+      start.classList.add('hidden');
+    }
+  }
 
   // ---- Boucle
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
-    const dt = Math.min(clock.getDelta(), 0.05);
+    const real = Math.min(clock.getDelta(), 1), dt = Math.min(real, 0.05);
+    if (gfx.mode === 'auto' && autoScale.update(real)) applyResolution();
     const inp = input.read();
-    if (input.consume('KeyV')) setView(view === 'chase' ? 'fpv' : 'chase');
-    if (input.consume('KeyC')) setView(view === 'drop' ? 'chase' : 'drop');
-    if (inp.toggleView) setView(view === 'chase' ? 'fpv' : view === 'fpv' && drone.dropper ? 'drop' : 'chase');
+    const { act } = inp;
+    if (act.replay || (replay.on && (act.respawn || act.fire || act.menu))) { toggleReplay(); act.respawn = act.fire = act.menu = false; }
+    if (replay.on) { replayFrame(dt); return; }
+    if (dossier.open) { // on lit le dossier : le drone attend sur l'aire
+      if (act.respawn && start.classList.contains('hidden')) beginHunt();
+      Object.assign(inp, { forward: 0, right: 0, up: 0, yaw: 0, mdx: 0, mdy: 0, wheel: 0, pick: -1 });
+      for (const k in act) if (k !== 'menu' && k !== 'sound') act[k] = false;
+      missions.time = 0;
+    }
+    // au clavier, une touche par vue ; à la manette, un seul bouton les fait défiler
+    if (act.view) setView(view === 'chase' ? 'fpv' : act.view !== 'pad' || view === 'base' ? 'chase' : view === 'fpv' && drone.dropper ? 'drop' : 'base');
+    if (act.baseView) setView(view === 'base' ? 'chase' : 'base');
+    if (view === 'base' && inp.wheel) { baseZoom = THREE.MathUtils.clamp(baseZoom * (1 - inp.wheel * 0.15), 0.4, 3); inp.wheel = 0; }
+    if (act.map) {
+      if (!bigMap.classList.contains('hidden')) showMap(false);
+      else if (recog.launched) showMap(true);
+      else say(missions.available('vtol') ? 'CARTE : LANCEZ D\'ABORD UNE RECONNAISSANCE AVEC LE VTOL' : 'CARTE : PAS DE DRONE DE RECONNAISSANCE DANS CETTE MISSION', 3);
+    }
+    if (spotter.able && view === 'fpv' && drone.state === 'flying' && deadTime < 0) { // caméra zoom du VTOL
+      if (act.nextDrone === 'pad') inp.wheel -= 2;
+      if (act.prevDrone === 'pad') inp.wheel += 2;
+      inp.pad = input.device === 'pad';
+      spotter.control(dt, inp, fpvTilt);
+    }
+    if (act.drop) setView(view === 'drop' ? 'chase' : 'drop');
     if (view === 'drop' && inp.wheel) { // zoom de la caméra de largage
       dropFov = THREE.MathUtils.clamp(dropFov * (1 + inp.wheel * 0.12), 12, 75);
       camera.fov = dropFov; camera.updateProjectionMatrix();
       inp.wheel = 0;
     }
-    if (input.consume('KeyH')) document.getElementById('help').classList.toggle('hidden');
-    if (input.consume('Tab')) openMenu();
-    if (input.consume('KeyN')) {
+    // à la manette, dans le menu : gauche / droite pour choisir la mission de campagne, « nouveau drone » (Entrée au clavier) pour partir
+    if (!start.classList.contains('hidden') && campOpen()) {
+      if (act.prevDrone === 'pad') cb.go[0].focus();
+      if (act.nextDrone === 'pad') cb.go[1].focus();
+      if (act.respawn && cb.go.includes(document.activeElement)) { document.activeElement.click(); return; }
+      act.respawn = false;
+    }
+    if (act.help) document.getElementById('help').classList.toggle('hidden');
+    if (act.menu) { if (start.classList.contains('hidden')) openMenu(); else if (started) closeMenu(); }
+    if (act.sound) {
       sound.setLevel(sound.level === 'off' ? 'normal' : 'off'); showSound();
       say(sound.level === 'off' ? 'SON COUPÉ' : 'SON ACTIVÉ', 1.5);
     }
-    if (input.consume('KeyB')) missionPanel.classList.toggle('compact');
-    if (input.consume('KeyG')) { aoOn = !aoOn; applySensor(); } // occlusion ambiante (coûteuse)
-    if ([input.consume('KeyT'), inp.nextSensor].some(Boolean)) { // caméra de jour, IR, thermique
-      if (view === 'chase') report.textContent = 'CAPTEURS : en vue FPV (V) ou caméra de largage (C)';
+    if (act.panel) missionPanel.classList.toggle('compact');
+    if (act.ao) { // occlusion ambiante (coûteuse)
+      setGraphics(withOption(gfx, gpuGuess, 'ao', opt().ao ? 0 : 1));
+      say(opt().ao ? 'OMBRES DE CONTACT ACTIVÉES' : 'OMBRES DE CONTACT COUPÉES', 1.5);
+    }
+    if (act.sensor) { // caméra de jour, IR, thermique
+      if (!videoView()) report.textContent = `CAPTEURS : en vue FPV (${input.name('view')}) ou caméra de largage (${input.name('drop')})`;
       else {
         sensor = nextSensor(sensor, drone.type);
         applySensor();
@@ -892,29 +1314,38 @@ async function init() {
       }
       report.className = ''; reportT = 2;
     }
-    if ([input.consume('KeyM'), inp.toggleMode].some(Boolean)) {
+    if (act.mode) {
       if (drone.cfg.kind === 'vtol') {
         const to = drone.transition();
         if (to) say(to === 'cruise' ? 'TRANSITION — accélération vers le vol rapide' : 'ROTORS — freinage vers le vol stationnaire', 2.5);
       } else drone.setMode(drone.mode === 'stab' ? 'acro' : 'stab');
     }
 
+    // ---- Mission terminée : reprendre le VTOL en poste pour le poser (Entrée après une victoire, 5 dans tous les cas)
+    if (canRecover() && start.classList.contains('hidden') && (deadTime < 0 || deadTime > 0.8)
+      && ((act.respawn && missions.done) || TYPE_ORDER[inp.pick] === 'vtol')) {
+      resumeVtol();
+      act.respawn = false; inp.pick = -1;
+    }
+
     // ---- Vol, liaison radio, crash
     if (deadTime >= 0) {
       deadTime += dt;
-      const want = [input.consume('Enter'), input.consume('KeyR'), inp.respawn].some(Boolean);
+      const want = act.respawn;
       // dernier drone perdu : échec, une fois les grenades encore en l'air tombées
       if (deadTime > 1.5 && missions.stuck && !bombs.list.length) missions.fail(missions.left ? 'plus de drone armé' : 'plus de drone disponible');
       if (missions.failed) {
         if (!failShown) { failShown = true; showStatus('MISSION ÉCHOUÉE', '', 'dead'); reportT = 0; }
-        msgSub.textContent = `${missions.failed[0].toUpperCase()}${missions.failed.slice(1)} — Entrée / R : recommencer · Tab : menu`;
+        msgSub.textContent = `${missions.failed[0].toUpperCase()}${missions.failed.slice(1)} — ${input.name('respawn', true)} : recommencer${canRecover() ? ' · 5 : reprendre le VTOL' : ''} · ${input.name('menu')} : menu`;
         if (deadTime > 0.8 && want) startMission(missions.active.id, run);
       } else if (missions.stuck) msgSub.textContent = statusHold || 'Dernier drone perdu';
       else if (run && missions.done) {
-        if (deadTime > 0.8) msgSub.textContent = `${statusHold ? `${statusHold} — ` : ''}Entrée / R : ${campOpen() ? 'mission suivante' : 'menu'}`;
+        if (deadTime > 0.8) msgSub.textContent = `${statusHold ? `${statusHold} — ` : ''}${input.name('respawn', true)} : ${campOpen() ? 'choisir la suite' : 'menu'} · ${input.name('replay')} : revoir la frappe`;
         if (deadTime > 0.8 && want) nextInCampaign();
+      } else if (canRecover()) {
+        if (deadTime > 0.8) msgSub.textContent = `${statusHold ? `${statusHold} — ` : ''}${input.name('respawn', true)} : reprendre le VTOL pour le poser${replay.last ? ` · ${input.name('replay')} : revoir la frappe` : ''}`;
       } else if (deadTime > 0.8 && want) respawn();
-      else if (deadTime > 0.8) msgSub.textContent = (statusHold ? statusHold + ' — ' : '') + 'Entrée / R : nouveau drone depuis la base'
+      else if (deadTime > 0.8) msgSub.textContent = (statusHold ? statusHold + ' — ' : '') + `${input.name('respawn', true)} : nouveau drone depuis la base${replay.last ? ` · ${input.name('replay')} : revoir la frappe` : ''}`
         + (missions.left < Infinity ? ` (reste ${fleetText(missions.stock)})` : '');
     } else {
       if (drone.state === 'flying' || drone.state === 'landed') link.update(dt, drone.pos, (p) => missions.jam(p), relays.active);
@@ -930,15 +1361,15 @@ async function init() {
         deadTime = 0; videoLost = true;
         showStatus('SIGNAL PERDU', 'Drone posé hors de portée', 'dead');
       }
-      const wantGuide = [input.consume('KeyX'), inp.guide].some(Boolean);
+      const wantGuide = act.guide;
       if (icActive()) pickPrey(); else guided = false;
-      if (wantGuide) toggleGuide();
+      if (wantGuide && crowd && spotter.able) say(view === 'fpv' ? spotter.toggleLock() : `CAMÉRA DU VTOL : ${input.name('view')}`, 2);
+      else if (wantGuide) toggleGuide();
       if (guided) Object.assign(inp, steer(drone, prey.pos, prey.vel), { mdx: 0 });
       let ev = drone.update(dt, link.lost ? { forward: 0, right: 0, up: 0, yaw: 0, mdx: 0, mdy: 0, wheel: 0 } : inp, world);
-      // F, clic gauche, manette B : mise à feu (kamikaze) ou largage d'une grenade
-      const fire = [input.consume('KeyF'), input.consume('Mouse0'), inp.detonate].some(Boolean);
+      const fire = act.fire; // mise à feu (kamikaze) ou largage d'une grenade
       if (drone.kamikaze) {
-        if (!ev && ((fire && !link.lost) || (drone.alive && targets.touches(drone.pos, 0.3)))) {
+        if (!ev && ((fire && !link.lost) || (drone.alive && (targets.touches(drone.pos, 0.3) || crowd?.touches(drone.pos, 0.3))))) {
           ev = drone.detonate();
           if (ev) ev.detonated = true;
         }
@@ -950,7 +1381,7 @@ async function init() {
           if (ev) ev.detonated = true;
         }
       } else if (fire && !link.lost && drone.state === 'flying' && !drone.dropper) {
-        if (drone.type === 'relay') postRelay(); else say('VTOL SANS ARME — approchez les sites pour les repérer ou les filmer');
+        if (drone.type === 'relay') postRelay(); else if (crowd?.target) say(view === 'fpv' ? spotter.mark() : `MARQUAGE : DEPUIS LA CAMÉRA DU VTOL (${input.name('view')})`, 3); else say('VTOL SANS ARME — approchez les sites pour les repérer ou les filmer');
       } else if (fire && !link.lost && drone.state === 'flying') {
         const b = drone.drop();
         if (b) bombs.release(b);
@@ -958,23 +1389,26 @@ async function init() {
       }
       if (ev?.type === 'crash') onCrash(ev);
       if (ev?.type === 'takeoff' && drone.dropper && view !== 'drop') { // rappel : caméra verticale pour viser
-        report.textContent = 'C : caméra de largage (vue vers le sol)'; report.className = ''; reportT = 4;
+        report.textContent = `${input.name('drop')} : caméra de largage (vue vers le sol)`; report.className = ''; reportT = 4;
       }
-      if (ev?.type === 'takeoff' && drone.cfg.kind === 'vtol') say('M : passer en vol rapide', 4);
-      if (ev?.type === 'takeoff' && drone.type === 'interceptor') say(missions.air.length ? 'Volez vers le repère vert, puis X à portée' : 'Aucun drone ennemi en vol pour l\'instant', 4);
-      if (ev?.type === 'takeoff' && drone.type === 'relay') say(`F : ACTIVER LE RELAIS, à ${RELAY.minAlt} m de haut au moins`, 5);
-      const again = [input.consume('Enter'), input.consume('KeyR'), inp.respawn].some(Boolean);
+      if (ev?.type === 'takeoff' && drone.cfg.kind === 'vtol') say(`${input.name('mode')} : passer en vol rapide · ${input.name('view')} puis molette : caméra zoom`, 4);
+      if (ev?.type === 'takeoff' && drone.type === 'interceptor') say(missions.air.length ? `Volez vers le repère vert, puis ${input.name('guide')} à portée` : 'Aucun drone ennemi en vol pour l\'instant', 4);
+      if (ev?.type === 'takeoff' && drone.type === 'relay') say(`${input.name('fire')} : ACTIVER LE RELAIS, à ${RELAY.minAlt} m de haut au moins`, 5);
+      const again = act.respawn;
       if (missions.failed && !failShown && deadTime < 0) { // échec drone en vol (temps écoulé, site détruit)
         failShown = true;
-        report.textContent = `MISSION ÉCHOUÉE — ${missions.failed} · Entrée / R : recommencer`;
+        report.textContent = `MISSION ÉCHOUÉE — ${missions.failed} · ${input.name('respawn', true)} : recommencer${canRecover() ? ' · 5 : reprendre le VTOL' : ''}`;
         report.className = 'fail'; reportT = 8;
       } else if (missions.failed && again && deadTime < 0) startMission(missions.active.id, run);
       else if (run && missions.done && again && deadTime < 0) nextInCampaign();
+      else if (again && !missions.done && crowd?.target && drone.type === 'vtol' && drone.state === 'flying' && !link.lost && deadTime < 0) postVtol();
     }
-    // à la base : choix du drone (1 à 4), réarmement et remise en état des largueurs
+    // à la base : choix du drone, réarmement et remise en état des largueurs
     const atBase = deadTime < 0 && drone.state === 'landed' && drone.pos.distanceTo(baseInfo.pad) < 12; // posé dans l'enceinte de la base
-    for (let i = 0; i < TYPE_ORDER.length; i++) {
-      if ((input.consume(`Digit${i + 1}`) | input.consume(`Numpad${i + 1}`)) && atBase) selectType(TYPE_ORDER[i]);
+    if (atBase && TYPE_ORDER[inp.pick]) selectType(TYPE_ORDER[inp.pick]);
+    if (atBase && (act.prevDrone || act.nextDrone)) { // type voisin parmi ceux qui restent disponibles
+      const list = TYPE_ORDER.filter((t) => t === drone.type || missions.available(t)), n = list.length;
+      selectType(list[(list.indexOf(drone.type) + (act.nextDrone ? 1 : n - 1)) % n]);
     }
     if (atBase && !drone.kamikaze && (drone.bombs < drone.cfg.bombs || drone.hp < drone.cfg.hp)) {
       drone.rearm(); drone.repair();
@@ -1000,15 +1434,15 @@ async function init() {
     watchBattery();
     hangar.classList.toggle('hidden', !atBase);
     if (atBase) for (const d of hangarList.children) {
-      const n = missions.available(d.dataset.type);
+      const posted = d.dataset.type === 'vtol' && !!post.active, n = posted ? 1 : missions.available(d.dataset.type);
       d.classList.toggle('sel', d.dataset.type === drone.type);
       d.classList.toggle('none', n === 0);
       d.classList.toggle('hidden', missions.limited && !missions.fleet[d.dataset.type]); // type non prévu par la mission
       d.querySelector('i').textContent = `${(BATTERY[d.dataset.type].time * difficulty.battery / 60).toFixed(1).replace('.0', '').replace('.', ',')} min de vol`;
-      d.querySelector('em').textContent = n === Infinity ? '' : n ? `× ${n}` : 'aucun';
+      d.querySelector('em').textContent = posted ? 'en poste : reprendre' : n === Infinity ? '' : n ? `× ${n}` : 'aucun';
     }
     if (deadTime < 0 && drone.state === 'landed') {
-      showStatus(atBase ? 'PRÊT AU DÉCOLLAGE' : 'POSÉ', (drone.cfg.kind === 'wing' ? 'Espace / ↑ : lancer l\'aile' : 'Espace / ↑ pour décoller')
+      showStatus(atBase ? 'PRÊT AU DÉCOLLAGE' : 'POSÉ', `${input.device === 'pad' ? 'Gaz vers le haut' : input.name('up', true)} : ${drone.cfg.kind === 'wing' ? 'lancer l\'aile' : 'décoller'}`
         + (missions.left < Infinity ? ` · ${missions.left} drone${missions.left > 1 ? 's' : ''} disponible${missions.left > 1 ? 's' : ''}` : ''), 'info');
     } else if (deadTime < 0 && drone.state === 'flying') showStatus('');
 
@@ -1031,22 +1465,32 @@ async function init() {
     warn.classList.toggle('hidden', !w);
 
     // interférences : en vue FPV seulement (c'est le retour vidéo qui est brouillé)
-    const fpv = view !== 'chase';
+    const fpv = videoView();
     grade.uniforms.interf.value = fpv ? (videoLost ? 1 : Math.min(1, link.noise + hitFlash * 0.7)) : 0;
     grade.uniforms.snow.value = fpv && videoLost ? 1 : 0;
+    grade.uniforms.wet.value = fpv && weather.rain && sensor !== 'thermal' ? 1 : 0;
 
     updateCamera(dt, inp);
     updateDropAid();
     updateDropOverlay();
     updateIntercept();
     // grenades en chute (elles continuent de tomber même si le drone est perdu)
-    for (const b of bombs.update(dt, world, (p, r) => targets.touches(p, r))) onBomb(b);
+    for (const b of bombs.update(dt, world, (p, r) => targets.touches(p, r) || !!crowd?.touches(p, r))) onBomb(b);
     reportT -= dt;
     report.classList.toggle('hidden', reportT <= 0);
     effects.update(dt, camera.position, night.on);
     // l'infanterie tire sur le drone
     const fireEv = targets.update(dt, drone, camera.position, relays.active);
-    targets.observe(dt, drone, view === 'chase' ? 'day' : sensor);
+    const spotting = view === 'fpv' && spotter.active;
+    if (crowd) crowd.update(dt, noises(), camera.position, spotting ? spotter.zoom : 1);
+    post.update(dt);
+    spotter.update(dt, camera, { on: view === 'fpv' && deadTime < 0, up: reconUp(), sensor, linked: !link.lost, mark: `${input.name('fire')} : marquer · ${input.name('guide')} : suivre${missions.done || missions.failed ? '' : ` · ${input.name('respawn')} : laisser en poste`}` });
+    if (spotter.cut) { spotter.cut = false; if (deadTime < 0 && !missions.done && !missions.failed) say('MARQUAGE COUPÉ — plus de VTOL en vol', 3); }
+    updateTag();
+    recog.update(dt, drone, videoView() ? sensor : 'day', !link.lost);
+    recog.draw(camera, view !== 'base');
+    updateBaseMark();
+    fireEv.hits += bombard(dt);
     fireEv.hits += missions.update(dt, drone, relays.active).hits; // canons antiaériens des missions
     for (let i = 0; i < fireEv.hits && deadTime < 0; i++) {
       const r = drone.hit();
@@ -1061,21 +1505,19 @@ async function init() {
     if (missions.justDone) { missions.justDone = false; say(`MISSION ACCOMPLIE — ${missionSummary()}`, 8, 'win'); }
     hitFlash = Math.max(0, hitFlash - dt * 2.5);
     underFire = fireEv.nearMiss || fireEv.hits ? 1.5 : Math.max(0, underFire - dt);
-    forest.update(dt, camera.position);
-    grass.update(dt, camera.position);
-
-    // l'ombre portée suit le drone
-    sun.target.position.set(drone.pos.x, drone.ground, drone.pos.z);
-    sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, 400);
-    sky.position.copy(camera.position);
+    updateScenery(dt, spotting ? lookedAt(aimed) : shadowCenter.set(drone.pos.x, drone.ground, drone.pos.z)); // l'ombre portée suit le drone
+    replay.sample(dt);
+    replayHint -= dt;
+    if (replayHint > 0 && replay.ready) { say(`${input.name('replay')} : revoir la frappe`, 4); replayHint = 0; }
     grade.uniforms.time.value += dt;
 
-    hud.update(dt, drone, view, link, targets, missions, SENSORS[sensor], relays.active);
+    hud.update(dt, drone, view, link, targets, missions, SENSORS[sensor], relays.active, recog.contacts, !bigMap.classList.contains('hidden'), spotter.shown, post.list);
     trackCampaign();
     updateMissionPanel(dt);
-    shelling.update(dt, missions.active?.id !== 'arty'); // artillerie : pas de fausse piste, ses départs de coup la trahissent
+    if (!map.peaceful) shelling.update(dt, missions.active?.id !== 'arty'); // artillerie : pas de fausse piste, ses départs de coup la trahissent
+    sound.listen(view === 'base' ? null : camera);
     sound.update(dt, drone, link, missions.air);
-    composer.render(dt);
+    renderFrame(dt);
   });
 }
 

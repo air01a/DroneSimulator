@@ -9,9 +9,12 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32 } from './rng.js';
 import { makePropMaterial, setLayer } from './propMaterial.js';
 import { PROP_LAYERS } from './assets.js';
+import { shadowOnlyIf } from './sunShadows.js';
 
 const BARK = 7;           // indice de l'écorce dans PROP_LAYERS
-const NEAR = [150, 190];  // fondu (m) entre le modèle détaillé et le modèle simplifié
+// fondu (m) entre le modèle détaillé et le modèle simplifié, selon le niveau de détail du décor
+const SWAP = [[45, 60], [90, 120], [150, 190]];
+const uSwap = { value: new THREE.Vector2(...SWAP[2]) };
 const FAR = [950, 1150];  // disparition progressive au loin (brouillard) ; au-delà, rien n'est dessiné
 const RESORT = 12;        // déplacement de la caméra (m) qui déclenche un nouveau tri des instances
 const MARGIN = RESORT + 4; // les listes débordent des zones de fondu, pour rester justes entre deux tris
@@ -234,16 +237,17 @@ function withFade(mat, lod) {
   const f = (x) => x.toFixed(1);
   mat.onBeforeCompile = (shader, renderer) => {
     compile.call(mat, shader, renderer);
+    shader.uniforms.uSwap = uSwap;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying float vTreeDist;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vTreeDist = distance((modelMatrix * instanceMatrix[3]).xz, cameraPosition.xz);`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vTreeDist;')
+      .replace('#include <common>', '#include <common>\nvarying float vTreeDist; uniform vec2 uSwap;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         {
           float dith = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-          float swap = smoothstep(${f(NEAR[0])}, ${f(NEAR[1])}, vTreeDist);
+          float swap = smoothstep(uSwap.x, uSwap.y, vTreeDist);
           ${lod === 0 ? 'if (dith < swap) discard;'
     : `if (dith >= swap || dith < smoothstep(${f(FAR[0])}, ${f(FAR[1])}, vTreeDist)) discard;`}
         }`);
@@ -334,7 +338,9 @@ export class Forest {
         for (const m of [w, l]) {
           if (!m) continue;
           m.frustumCulled = false;
-          m.castShadow = lod === 0; // seuls les arbres proches projettent une ombre (zone d'ombre ±110 m)
+          m.castShadow = true;
+          // modèle simplifié : seulement dans les cartes d'ombre plus larges que la zone détaillée
+          if (lod === 1) shadowOnlyIf(m, (radius) => radius > uSwap.value.x);
           m.receiveShadow = true;
           m.setColorAt(0, col.set(0xffffff)); // crée le tampon de couleurs d'instance dès le départ
           m.count = 0;
@@ -351,6 +357,12 @@ export class Forest {
     this.timer = 0;
   }
 
+  // niveau : 0 à 2, distance à laquelle le modèle simplifié prend le relais
+  setDetail(level) {
+    uSwap.value.set(...SWAP[level]);
+    this.timer = 0; this.last.x = 1e9;
+  }
+
   // Répartit les instances entre modèle détaillé et simplifié selon la distance à la caméra. Dans la zone
   // de fondu, l'arbre est dans les deux listes ; c'est le shader qui dose (voir withFade).
   update(dt, camPos) {
@@ -358,7 +370,8 @@ export class Forest {
     if (this.timer > 0 && this.last.distanceToSquared(camPos) < RESORT * RESORT) return;
     this.timer = 0.5;
     this.last.copy(camPos);
-    const from2 = [0, (NEAR[0] - MARGIN) ** 2], to2 = [(NEAR[1] + MARGIN) ** 2, (FAR[1] + MARGIN) ** 2];
+    const { x: near, y: far } = uSwap.value;
+    const from2 = [0, (near - MARGIN) ** 2], to2 = [(far + MARGIN) ** 2, (FAR[1] + MARGIN) ** 2];
     for (const g of this.groups) {
       const counts = [0, 0];
       for (const it of g.items) {

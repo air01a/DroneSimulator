@@ -12,6 +12,8 @@ est prise en compte au rechargement (`python3 -m http.server` marche aussi, mais
 
 ## Commandes
 
+Commandes par défaut ; toutes les touches, les boutons et les axes de la manette, la sensibilité et l'inversion se changent dans le menu (**Commandes…**).
+
 | Action | Clavier / souris |
 |---|---|
 | Se déplacer | Z Q S D (AZERTY) / W A S D (QWERTY) |
@@ -19,10 +21,13 @@ est prise en compte au rechargement (`python3 -m http.server` marche aussi, mais
 | Pivoter | souris, ← →, A / E (AZERTY) |
 | Mode de vol STAB / ACRO, ou transition du VTOL | M (manette : X) |
 | Inclinaison max (STAB) | molette |
-| Vue poursuite / FPV | V |
+| Vue poursuite / FPV | V (manette : Y, fait défiler toutes les vues) |
+| Vue depuis la base | Y, molette : zoom |
+| Grande carte, après une reconnaissance | L (manette : croix bas) |
+| Revoir la dernière frappe | P (manette : croix haut) |
 | Capteur : jour, nuit IR, thermique (vue FPV ou largage) | T (manette : LB) |
 | Caméra de largage (Mavic, bombardier) | C, molette : zoom |
-| Choix du drone (posé à la base) | 1 à 7 |
+| Choix du drone (posé à la base) | 1 à 7 (manette : croix gauche / droite) |
 | Déclencher la charge / larguer une grenade / activer le relais | F ou clic gauche (manette : B) |
 | Guidage automatique de l'intercepteur | X (manette : RB) |
 | Nouveau drone après un crash, recommencer une mission échouée | Entrée ou R (manette : A) |
@@ -30,7 +35,7 @@ est prise en compte au rechargement (`python3 -m http.server` marche aussi, mais
 | Ordre de mission (afficher / réduire) | B |
 | Couper / remettre le son | N |
 | Aide | H |
-| Occlusion ambiante (coûteuse) | G |
+| Ombres de contact (occlusion ambiante, coûteuse) | G |
 
 Manette supportée (mode 2).
 
@@ -42,6 +47,26 @@ Il règle aussi le **terrain**, mémorisé d'une partie à l'autre. En changer r
 - **Forêt** : collines et bois denses, on vole à couvert mais les cibles sont difficiles à repérer ;
 - **Steppe** : grands champs presque plats, peu d'arbres, pas de rivière : on voit loin et on est exposé ;
 - **Ville** : agglomération en ruine sur la ligne de front, avec des rues à suivre entre les maisons.
+
+Il règle la **météo**, mémorisée : elle change l'image et le jeu.
+
+| Météo | Vent | Tir ennemi, portée | Repérage par la caméra |
+|---|---|---|---|
+| Beau (ciel bleu) | × 0,5 | × 1,1 | × 1,15 |
+| Couvert (par défaut) | × 1 | × 1 | × 1 |
+| Pluie | × 1,5 | × 0,75 | × 0,7 (thermique 0,85) |
+| Brouillard | × 0,3 | × 0,4 | × 0,45 (thermique 0,8) |
+| Vent fort | × 2,4 | × 1 | × 1 |
+
+*Au hasard* tire une météo à chaque mission. Le vent dévie aussi les grenades et l'aile volante ; l'OSD l'affiche (`VENT`, flèche relative au drone).
+
+Il règle les **graphismes**, mémorisés et modifiables en pleine partie :
+- **Auto** (par défaut) : niveau choisi d'après la carte graphique ; sous 45 images/s, la résolution baisse (jusqu'à 60 %), puis remonte dès que possible ;
+- **Bas** (puce intégrée), **Moyen** (puce intégrée récente), **Élevé** (carte graphique), **Ultra** (carte puissante) ;
+- **Détails…** : résolution, anticrénelage, portée des ombres, ombres de contact, décor, herbe, eau et halo, réglables un par un.
+
+Le niveau ne change ni la vue des ennemis, ni les obstacles, ni les arbres présents. Mesures sur Iris Xe en 1920×1080, à la base / à 40 m de haut :
+Bas 33 / 39 images/s, Moyen 22 / 24, Élevé 19 / 16, Ultra 11 / 12.
 
 Il règle enfin la difficulté : drones disponibles par mission (voir plus bas), autonomie des batteries et tirs ennemis (fantassins et canons ZU-23-2), mémorisée d'une partie à l'autre :
 **Facile** (tir 3 × plus dispersé, soit environ 9 × moins de coups au but, réaction 2 × plus lente, portée 70 %),
@@ -106,8 +131,17 @@ corriger la dérive due au vent et au déplacement. Revenu à la base et posé, 
 
 **VTOL de reconnaissance** (touche 5). Il décolle et se pose comme un multicoptère ; en vol, M lance la transition (environ 3 s,
 à plat et vulnérable) vers le vol d'avion à 130 km/h, et M encore le ramène au vol stationnaire (il s'y remet aussi de lui-même s'il
-devient trop lent). Se poser en croisière le détruit. Il n'a pas d'arme, mais repère les objectifs 1,6 fois plus loin, et marque
-sur la carte (carrés rouges, dernière position connue) les véhicules ennemis qu'il voit jusqu'à environ 400 m.
+devient trop lent). Se poser en croisière le détruit. Il n'a pas d'arme, mais repère les objectifs 1,6 fois plus loin, et son
+calculateur **reconnaît seul les cibles ennemies** : cadre rouge, type et indice de confiance (décoratif, il baisse avec la distance) sur l'image, en FPV
+comme en poursuite. Portée par temps couvert : 416 m pour un véhicule ou un objectif, 304 m pour un soldat, 480 m pour un drone ; relief, maisons et arbres
+masquent les cibles. Tout ce qui est reconnu reste sur la carte à sa dernière position connue. Une fois le VTOL en vol, L ouvre la **grande carte**, avec
+le type des cibles à côté des points rouges (cibles voisines du même type regroupées). Les contacts sont oubliés à la mission suivante ; les missions sans VTOL n'ont pas de grande carte.
+
+**Vue depuis la base** (Y) : poste d'observation proche de l'aire d'envol, choisi au chargement pour être dégagé des arbres. La caméra suit le drone et zoome
+avec la distance ; un cercle jaune l'entoure, en pointillé quand il est masqué.
+
+**Replay.** P rejoue la dernière frappe (kamikaze ou grenade), de l'extérieur et au ralenti, en 11 s environ ; le jeu est en pause pendant ce temps. Disponible
+1,3 s après l'impact. P, Entrée, F ou Tab l'interrompt. Seul le cratère est déjà visible avant l'impact.
 
 **Relais radio** (touche 6). À 30 m de haut au moins, F l'active : il reste en poste et l'on revient à la base choisir un autre
 drone. La liaison emprunte alors le meilleur chemin, direct ou par le relais ; ce dernier contourne le relief et résiste d'autant
@@ -151,24 +185,63 @@ Le bilan final donne le nombre de drones perdus et la durée.
 Les dégâts restent visibles : cratères creusés dans le terrain et sol brûlé, traces de suie sur les murs,
 débris, épaves. Le bilan s'affiche dans l'OSD (`DÉTRUITS`) et les épaves apparaissent en croix rouges sur la carte.
 
-**Campagne.** Elle enchaîne les 12 missions avec une **réserve de drones** conservée de l'une à l'autre et d'une session à l'autre :
-un drone perdu l'est définitivement, et toute la réserve est disponible à chaque mission. Tout élément détruit rapporte des crédits, en campagne
-comme en vol libre ou en mission à la carte : soldat 1, camion 4, blindé 6, char 10, objectif 5 ; victoire 20 en campagne, 10 à la carte (les
-frappes d'une mission de reconnaissance ne rapportent rien). Ils s'échangent dans le menu contre des drones : FPV 6, Mavic et intercepteur 8, relais 10,
-bombardier, aile et VTOL 12 (12 appareils au plus par type). Une victoire livre aussi un appareil de chaque type prévu pour la mission suivante.
-Après un échec, on recommence la mission avec ce qui reste ; l'état-major complète toujours jusqu'à la dotation « Difficile »,
-donc la campagne ne peut pas être bloquée. Après une victoire, Entrée lance la mission suivante. La difficulté fixe la réserve de départ ; le terrain et
-le moment se changent librement entre deux missions.
+**Campagne.** Neuf étapes. À chacune, **deux missions au choix** ; celle qu'on laisse a une conséquence pendant l'étape suivante, puis revient plus tard parmi les
+choix. La dernière étape est toujours la vague d'attaque ou l'assaut blindé. En météo *Au hasard*, le menu annonce le temps prévu pour chaque mission.
+
+| Mission laissée | Conséquence à l'étape suivante |
+|---|---|
+| Reconnaissance | zones de recherche 35 % plus larges |
+| Radar de surveillance | tirs ennemis plus précis (dispersion × 0,8) |
+| Dépôt de munitions, Raid en profondeur | garnisons renforcées |
+| Chasse aux drones | l'ennemi réagit plus vite (× 0,6) |
+| Batterie d'artillerie | un drone détruit au sol, et des salves de cinq obus tombent autour de la base (jamais à moins de 20 m de l'aire d'envol) |
+| Station de brouillage | 12 points de liaison radio en moins partout |
+| Batterie antiaérienne | l'ennemi tire de 25 % plus loin |
+| Zone brouillée | portée radio − 15 % |
+| Poste de commandement | tirs un peu plus précis et plus rapides |
+| Vague d'attaque, Assaut blindé | (choix de la dernière étape : pas d'étape suivante) |
+
+La **réserve de drones** est conservée d'une mission à l'autre et d'une session à l'autre : un drone perdu l'est définitivement, et toute la réserve est disponible à
+chaque mission. Tout élément détruit rapporte des crédits, en campagne comme en vol libre ou en mission à la carte : soldat 1, camion 4, blindé 6, char 10,
+objectif 5 (les frappes d'une mission de reconnaissance ne rapportent rien). Une victoire vaut 10 crédits à la carte ; en campagne, 20 plus une **prime** de 0 à 20 : rapidité
+(10, ou 5 jusqu'à une fois et demie le temps de référence) et drones épargnés (10, moins 3 par drone perdu au-delà du nombre normal). Ils s'échangent dans le menu
+contre des drones : FPV 6, Mavic et intercepteur 8, relais 10, bombardier, aile et VTOL 12 (12 appareils au plus par type). Une victoire livre aussi un appareil de
+chaque type prévu pour les deux missions suivantes. Après un échec, on recommence avec ce qui reste, ou on prend l'autre mission ; l'état-major complète toujours
+jusqu'à la dotation « Difficile », donc la campagne ne peut pas être bloquée. Une campagne commencée avant cette version reprend à une étape équivalente.
 
 **Bombardement.** Des obus isolés et des salves tombent au hasard autour du front et dans la profondeur ennemie (environ 10 par minute). C'est un décor : ils
 creusent des cratères mais ne touchent ni les drones, ni les cibles, et tombent à plus de 90 m du drone.
+
+## Mission à part : « Cible en ville »
+
+Hors campagne, sur sa propre carte (la page se recharge à l'aller comme au retour) : un bourg intact avec restaurant et terrasse,
+commerces en fronts de rue, marché, mairie à beffroi, place, rues et voitures. Un officier ennemi en civil, tiré au sort parmi 14 personnages, s'y trouve avec 22 passants, dont ses sosies.
+Dotation : 1 VTOL et 3 FPV (5 en Facile, 2 en Difficile).
+Le départ se fait d'un champ au sud du bourg : une voiture garée au bout d'un chemin de terre, à l'écart des routes, et un tapis de décollage. Quatre routes
+prolongent les rues dans la campagne, jusqu'à l'horizon.
+
+1. Le **dossier** montre deux photos, le signalement et l'occupation de la cible. La photo reste affichée pendant le vol.
+2. **Caméra zoom** du VTOL : en vue FPV, molette (croix ← → à la manette) de ×1 à ×60. La souris oriente alors la nacelle, et le VTOL tient sa position.
+   L'analyse révèle tenue, tête puis détail selon la taille de la personne à l'image ; elle ne dit jamais si c'est la bonne. Rien à lire en thermique.
+3. F **marque** la personne au centre de l'image, X la fait suivre par la caméra. La marque est visible dans toutes les vues, sur la carte et
+   pour tous les drones. Elle suit la personne tant qu'elle est dehors ; à l'abri, elle reste sur la porte et reprend dès la sortie.
+   Il faut pour cela que le VTOL soit **en vol**, piloté ou en poste : posé ou perdu, la marque disparaît ; elle revient quand il redécolle.
+4. Entrée, en vol stationnaire, laisse le VTOL **en poste** et rend un FPV à la base. La touche 5, à la base, le reprend.
+   Une fois la mission réussie, Entrée le reprend de n'importe où, pour aller le poser ; après un échec, c'est la touche 5 (Entrée recommence).
+
+Les habitants entendent un drone à une distance qui dépend de l'appareil (FPV 85 m, VTOL 95 m à mi-gaz), des gaz, du vent et de la pluie. Ils lèvent
+la tête, puis courent s'abriter ; la panique se propage à 12 m. La cible, elle, court vers un bâtiment sûr
+à 45–75 m (60–95 en Facile, 25–45 en Difficile) : c'est le moment de l'intercepter. Elle ressort après 15 à 25 s de calme (90 s au plus), rejoint sa voiture et s'enfuit : si elle
+quitte le bourg, la mission échoue. Elle échoue aussi sans kamikaze restant. La charge est mortelle à 5 m ; murs et voitures protègent.
+Note sur 100 : −25 par passant touché (et −6 crédits de campagne), −10 si la cible a été alertée, −10 par drone au-delà du premier, −1 par tranche de 30 s après 4 min.
 
 ## Modèle de vol
 
 Physique de quadricoptère (7 pouces chargé, 2,1 kg, rapport poussée/poids 2,4) : la poussée s'exerce selon l'axe
 du drone, qui doit s'incliner pour avancer ; gravité, traînée de l'air, vent et rafales (le drone dérive), inertie
 de rotation, réponse des moteurs, effet de sol, turbulences. Le drone garde son élan : pour freiner, il faut
-incliner dans l'autre sens. La caméra FPV est fixée au châssis, inclinée vers le haut (réglable à la souris).
+incliner dans l'autre sens. En STAB, manche relâché à moins de 7 m du sol environ, le drone annule de lui-même sa dérive,
+pour se poser plus facilement. La caméra FPV est fixée au châssis, inclinée vers le haut (réglable à la souris).
 Celle de l'intercepteur, en STAB, est sur nacelle : l'image ne suit que 25 % de son inclinaison, pour ne pas perdre la cible.
 
 - **STAB** (par défaut) : les manches commandent l'inclinaison (40° max, molette) et le cap ; Espace/Maj commandent
@@ -193,11 +266,12 @@ L'occlusion ambiante est coupée la nuit et en thermique.
 
 ## Son
 
-On entend ce qu'entend le **pilote dans sa tranchée**, dans toutes les vues : le retour vidéo d'un drone est muet. Le moteur
-s'éloigne et disparaît ; une frappe se voit d'abord, puis son grondement arrive à 343 m/s (environ 1,5 s à 500 m), assourdi et dans la
-bonne direction, comme les tirs, les départs d'obusiers et le bombardement. Les drones ennemis s'entendent aussi : ronronnement pour les observateurs,
-pétarade grave pour les drones d'attaque, plus aiguë quand ils approchent (effet Doppler). La radiocommande bipe quand le signal devient critique. Tous les sons sont
-calculés au lancement (bruit filtré et notes graves), sans fichier audio. Volume dans le menu, mémorisé.
+Dans les vues du drone, on entend **depuis la caméra** : le moteur reste présent pendant tout le vol. En vue base, on entend
+depuis le poste du pilote, et le moteur s'éloigne. Une frappe se voit d'abord, puis son grondement arrive à 343 m/s (environ 1,5 s à
+500 m), assourdi et dans la bonne direction, comme les tirs, les départs d'obusiers et le bombardement. Les drones ennemis s'entendent
+aussi : ronronnement pour les observateurs, pétarade pour les drones d'attaque, plus aiguë quand ils approchent (effet Doppler).
+La radiocommande bipe quand le signal devient critique. Les sons sont des enregistrements CC0 (`assets/README.md`), préparés par
+`tools/make_sounds.py`. Volume dans le menu, mémorisé.
 
 ## Structure
 
@@ -214,22 +288,35 @@ calculés au lancement (bruit filtré et notes graves), sans fichier audio. Volu
 - `src/gunfire.js` : tirs d'infanterie et de canons (traçantes, éclairs de bouche)
 - `src/drone.js` : les sept types de drones (modèles, vol des multicoptères, de l'aile volante et du VTOL, largage)
 - `src/battery.js` : autonomie par type, consommation, alertes (testées)
-- `src/campaign.js` : campagne (ordre, réserve, crédits, sauvegarde ; testée)
+- `src/campaign.js` : campagne (choix, conséquences, prime, réserve, crédits, sauvegarde ; testée)
+- `src/weather.js` : météo (règles ; testée) ; `src/rain.js` : pluie
+- `src/replay.js` : replay de la dernière frappe ; `src/replayTime.js` : ralenti et trajectoires (testés)
+- `src/recognition.js` : reconnaissance automatique du VTOL ; `src/contacts.js` : types, regroupement et étiquettes (testés)
+- `src/manhunt.js` : règles de « Cible en ville » (personnages, ouïe, peur, analyse, note ; testées) ; `src/townPlan.js` : plan du bourg et chemins (testés)
+- `src/town.js` : décor du bourg ; `src/peopleRig.js` : squelette du soldat adapté aux habitants ; `src/citizens.js` : habitants, voitures, fuite
+- `src/townModels.js` : bâtiments du bourg (découpe du pack, fusion par matériau)
+- `src/stride.js` : foulée des habitants, de la marche à la course (calculs purs, testés) ; appliquée aux os par `peopleRig.js`
+- `src/spotter.js` : caméra zoom, analyse et marquage ; `src/post.js` : VTOL en poste ; `src/dossier.js` : dossier de la cible
+- `src/lookout.js` : poste d'observation de la vue depuis la base
 - `src/shelling.js` : bombardement d'ambiance (rythme et points de chute ; testé)
 - `src/bombs.js` : grenades larguées (chute balistique, impact, point d'impact prévu)
 - `src/weapons.js` : munitions (rayons d'effet, dégâts aux véhicules et objectifs)
 - `src/night.js` : jour / nuit, capteurs par drone et règles de portée (tests : `node --test tests/*.test.mjs`)
 - `src/sensors.js` : rendu des capteurs (complément de shader commun à tous les matériaux) et température des objets
+- `src/graphics.js` : niveaux graphiques, choix selon la carte, mémorisation, résolution automatique (testés)
+- `src/sunShadows.js` : ombres du soleil, proches et lointaines ; `src/water.js` : vagues et reflets
+- `src/lod.js` : modèles simplifiés avec la distance
 - `src/difficulty.js` : niveaux de difficulté des tirs ennemis
 - `src/missionRules.js` : ordres de mission, dotation en drones, règles (testées)
 - `src/missions.js` : mise en place et comportement des objectifs (modèles procéduraux, tir antiaérien, itinéraires des blindés, repérage, bilan)
 - `src/targets.js` : cibles destructibles (véhicules, convois, soldats animés : repos, marche, course, mort) ; `game.debugCam = {pos, at}` dans la console fige la caméra (mise au point)
 - `src/damage.js` : traces d'impact sur les murs (les cratères sont dans `terrain.js`)
-- `src/base.js` : base de départ dissimulée (fosse de décollage, sacs de sable, abri enterré, filets, antenne)
+- `src/base.js` : base de départ dissimulée (fosse de décollage, sacs de sable, abri enterré, filets, antenne) ; `src/carBase.js` : départ de la mission civile (voiture garée, tapis de décollage, table, antenne)
 - `src/intercept.js` : aide à l'interception (point de rencontre, guidage, fusée ; testée) ; `src/airTargets.js` : drones ennemis
-- `src/soundSynth.js` : fabrication des sons et propagation (testées) ; `src/sound.js` : mixage, moteurs, vent, bips
+- `src/soundRules.js` : règles de propagation et moteurs (testées) ; `src/sound.js` : chargement, point d'écoute, mixage, vent, bips
 - `src/collisions.js` : obstacles (grille spatiale) et surfaces d'atterrissage
 - `src/link.js` : qualité de la liaison radio, directe ou par un relais
 - `src/relay.js` : relais radio en poste (destructibles), choix de la cible des tireurs
+- `src/controls.js` : actions et affectations des touches et de la manette (testées) ; `src/controlsPanel.js` : écran des commandes et aide
 - `src/input.js`, `src/hud.js`, `src/main.js` : commandes, interface, boucle et post-traitement
 - `tools/` : serveur de développement, génération des textures de végétation

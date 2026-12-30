@@ -6,6 +6,8 @@ import * as THREE from 'three';
 export const sensorUniforms = {
   uSensor: { value: 0 },   // 0 : caméra de jour, 1 : IR, 2 : thermique
   uAmbient: { value: 1 },  // lumière ambiante reçue par la fumée (sprites non éclairés)
+  uHaze: { value: 0 },     // brouillard subi par les flammes et les tirs, qui percent mieux que le décor (1/m)
+  uThermalFog: { value: 0.0007 },
   uSunHeat: { value: 1 },  // surfaces chauffées par le soleil (0 la nuit)
 };
 export const SENSOR_ID = { day: 0, ir: 1, thermal: 2 };
@@ -50,7 +52,7 @@ export function ownHeat(root, heat, skip = null) {
 }
 
 const PARS = /* glsl */`#include <common>
-  uniform float uSensor, uAmbient, uSunHeat, uHeat, uSpotT;
+  uniform float uSensor, uAmbient, uSunHeat, uHeat, uSpotT, uHaze, uThermalFog;
   uniform vec4 uSpot;`;
 
 // surfaces éclairées
@@ -77,15 +79,17 @@ const UNLIT = /* glsl */`#include <opaque_fragment>
   if (uHeat < 0.0) {
     gl_FragColor.rgb *= uAmbient;
     if (uSensor > 1.5) { gl_FragColor.rgb = vec3(0.1); gl_FragColor.a *= 0.15; }
-  } else if (uHeat > 0.0 && uSensor > 1.5) {
-    gl_FragColor.rgb = vec3(max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b)) * uHeat);
+  } else if (uHeat > 0.0) {
+    float lz = uHaze / gl_FragCoord.w; // gl_FragCoord.w : inverse de la distance
+    gl_FragColor.a *= exp(-lz * lz);
+    if (uSensor > 1.5) gl_FragColor.rgb = vec3(max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b)) * uHeat);
   }`;
 
 // l'infrarouge thermique traverse mieux la brume
 const FOG = /* glsl */`
   #ifdef USE_FOG
   if (uSensor > 1.5) {
-    float hz = 0.0007 * vFogDepth;
+    float hz = uThermalFog * vFogDepth;
     gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.045), 1.0 - exp(-hz * hz));
   } else {
     #include <fog_fragment>

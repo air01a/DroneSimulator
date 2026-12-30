@@ -1,33 +1,42 @@
 // Affichage tête haute : télémétrie, compas, mini-carte.
-import { HALF, SEG, WATER_Y, heights, colors } from './terrain.js';
+import { HALF, SEG, WATER_Y, heights, colors, fromUV } from './terrain.js';
+import { ROADS, TRACK, WAYS, wayPoint } from './townPlan.js';
+import { map } from './maps.js';
 import { WEAPONS } from './weapons.js';
 import { RELAY } from './missionRules.js';
 import { batteryAlert } from './battery.js';
+import { weather, gustAt } from './weather.js';
 import { difficulty } from './difficulty.js';
+import { group, layout } from './contacts.js';
 
 const $ = (id) => document.getElementById(id);
-const MAP = 200;
+const MAP = 200, BIG = 900; // px, mini-carte et grande carte
 const LABELS = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
 const toSRGB = (c) => Math.round(255 * Math.min(1, Math.pow(Math.max(0, c), 1 / 2.2)));
 
 export class Hud {
-  constructor(marks, baseInfo) {
+  constructor(marks, baseInfo, input) {
+    this.input = input;
     this.baseInfo = baseInfo;
     this.el = {
       alt: $('h-alt'), asl: $('h-asl'), spd: $('h-spd'), vs: $('h-vs'),
       vmax: $('h-vmax'), thr: $('h-thr'), mode: $('h-mode'), pos: $('h-pos'), view: $('h-view'), fps: $('h-fps'),
-      lq: $('h-lq'), type: $('h-type'), ammo: $('h-ammo'), lqbar: $('h-lqbar'), home: $('h-home'), score: $('h-score'), hp: $('h-hp'), bat: $('h-bat'), batbar: $('h-batbar'),
+      lq: $('h-lq'), type: $('h-type'), ammo: $('h-ammo'), lqbar: $('h-lqbar'), home: $('h-home'), score: $('h-score'), wind: $('h-wind'), hp: $('h-hp'), bat: $('h-bat'), batbar: $('h-batbar'),
     };
     this.map = $('minimap').getContext('2d');
     this.compass = $('compass').getContext('2d');
+    this.marks = marks;
     this.base = this.buildBase(marks);
+    this.bigCanvas = $('bigmap').querySelector('canvas');
+    this.bigCanvas.width = this.bigCanvas.height = BIG;
+    this.big = this.bigCanvas.getContext('2d');
     this.acc = 1;
     this.frames = 0;
     this.fpsAcc = 0;
   }
 
   // Carte vue de dessus, calculée une fois à partir des couleurs du terrain + ombrage du relief
-  buildBase(marks) {
+  buildBase(marks, MAP = 200) {
     const cv = document.createElement('canvas');
     cv.width = cv.height = MAP;
     const ctx = cv.getContext('2d');
@@ -51,19 +60,115 @@ export class Hud {
       }
     }
     ctx.putImageData(img, 0, 0);
+    if (map.peaceful) { // rues et routes, trop fines pour les couleurs du sol
+      ctx.strokeStyle = '#3c3d40'; ctx.lineWidth = Math.max(1, MAP / 160); ctx.lineJoin = 'round';
+      const line = (pts) => { ctx.beginPath(); for (const [u, v] of pts) ctx.lineTo(...this.toMap(...fromUV(u, v), MAP)); ctx.stroke(); };
+      for (const r of ROADS) line(r.axis === 'u' ? [[r.a, r.at], [r.b, r.at]] : [[r.at, r.a], [r.at, r.b]]);
+      for (const w of WAYS) line(Array.from({ length: 80 }, (_, i) => wayPoint(w, i * 12)));
+      ctx.strokeStyle = '#a08c6c'; line(TRACK);
+    }
     for (const m of marks) {
-      const [x, y] = this.toMap(m.x, m.z);
+      const [x, y] = this.toMap(m.x, m.z, MAP), k = (m.type === 'house' ? 3 : 2) * Math.sqrt(MAP / 200);
       ctx.fillStyle = m.type === 'house' ? '#e8e2d2' : '#1b1b1b';
-      ctx.fillRect(x - 1, y - 1, m.type === 'house' ? 3 : 2, m.type === 'house' ? 3 : 2);
+      ctx.fillRect(x - k / 2, y - k / 2, k, k);
     }
     return cv;
   }
 
-  toMap(x, z) {
-    return [((x + HALF) / (2 * HALF)) * MAP, ((z + HALF) / (2 * HALF)) * MAP];
+  toMap(x, z, size = MAP) {
+    return [((x + HALF) / (2 * HALF)) * size, ((z + HALF) / (2 * HALF)) * size];
   }
 
-  update(dt, drone, view, link, targets, missions = null, sensor = '', relays = []) {
+  // carte de `size` pixels de côté ; la grande porte le nom des cibles
+  drawMap(m, base, size, { drone, link, targets, missions, relays, contacts, tag, posts }) {
+    const b = this.baseInfo.pad, k = size > MAP ? 1.7 : 1; // k : taille des symboles
+    m.drawImage(base, 0, 0);
+    // base : carré bleu + portée radio
+    const [bx, by] = this.toMap(b.x, b.z, size);
+    m.strokeStyle = 'rgba(120,190,255,0.35)'; m.setLineDash([3, 3]);
+    m.beginPath(); m.arc(bx, by, ((1050 * link.rangeK) / (2 * HALF)) * size, 0, Math.PI * 2); m.stroke();
+    m.setLineDash([]);
+    m.fillStyle = '#4aa8ff'; m.strokeStyle = '#000';
+    m.fillRect(bx - 3 * k, by - 3 * k, 6 * k, 6 * k); m.strokeRect(bx - 3 * k, by - 3 * k, 6 * k, 6 * k);
+    // relais radio en poste : point cyan et portée utile sous brouillage
+    for (const r of relays) {
+      const [rx, ry] = this.toMap(r.pos.x, r.pos.z, size);
+      m.strokeStyle = '#5af0e6'; m.setLineDash([4, 3]);
+      m.beginPath(); m.arc(rx, ry, (RELAY.radius / (2 * HALF)) * size, 0, Math.PI * 2); m.stroke();
+      m.setLineDash([]);
+      m.fillStyle = '#5af0e6'; m.strokeStyle = '#000';
+      m.beginPath(); m.arc(rx, ry, 3.5, 0, Math.PI * 2); m.fill(); m.stroke();
+    }
+    // cibles reconnues par le drone de reconnaissance, à leur dernière position connue
+    m.strokeStyle = '#000';
+    for (const c of contacts) {
+      const small = c.kind === 'soldier' || c.kind === 'person';
+      const [vx, vy] = this.toMap(c.x, c.z, size), q = (small ? 1.3 : 2.4) * k;
+      m.fillStyle = c.kind === 'person' ? '#eef4f2' : '#ff3b30';
+      m.beginPath(); m.arc(vx, vy, q, 0, Math.PI * 2); m.fill(); if (!small) m.stroke();
+    }
+    // véhicules détruits en jeu : croix rouges
+    m.strokeStyle = '#ff5a4a'; m.lineWidth = 1.5;
+    for (const v of targets.destroyed) {
+      const [vx, vy] = this.toMap(v.x, v.z, size);
+      m.beginPath(); m.moveTo(vx - 3, vy - 3); m.lineTo(vx + 3, vy + 3); m.moveTo(vx + 3, vy - 3); m.lineTo(vx - 3, vy + 3); m.stroke();
+    }
+    m.lineWidth = 1;
+    // mission : zone de recherche (orange) et objectifs repérés (losanges ; barrés une fois détruits)
+    if (missions?.active) {
+      for (const zone of missions.done ? [] : missions.zones) {
+        const [zx, zy] = this.toMap(zone.x, zone.z, size);
+        m.fillStyle = 'rgba(255,160,60,0.16)'; m.strokeStyle = 'rgba(255,170,70,0.9)';
+        m.setLineDash([4, 3]);
+        m.beginPath(); m.arc(zx, zy, (zone.r / (2 * HALF)) * size, 0, Math.PI * 2); m.fill(); m.stroke();
+        m.setLineDash([]);
+      }
+      for (const o of missions.objs) {
+        if (!o.found || (o.kind === 'air' && !o.airborne)) continue;
+        const lim = HALF - 25; // drone encore hors de la carte : au bord
+        const [ox, oy] = this.toMap(Math.max(-lim, Math.min(lim, o.x)), Math.max(-lim, Math.min(lim, o.z)), size);
+        m.fillStyle = o.alive ? '#ff8a3d' : '#5a5a5a'; m.strokeStyle = '#000';
+        m.beginPath(); m.moveTo(ox, oy - 5); m.lineTo(ox + 4, oy); m.lineTo(ox, oy + 5); m.lineTo(ox - 4, oy); m.closePath(); m.fill(); m.stroke();
+      }
+    }
+    // VTOL resté en poste, puis personne marquée : anneau jaune, pointillé quand plus personne ne la voit
+    for (const p of posts) {
+      const [px, py] = this.toMap(p.pos.x, p.pos.z, size);
+      m.fillStyle = '#5af0e6'; m.strokeStyle = '#000'; m.beginPath(); m.arc(px, py, 3.2 * k, 0, Math.PI * 2); m.fill(); m.stroke();
+    }
+    if (tag) {
+      const [tx, ty] = this.toMap(tag.x, tag.z, size);
+      m.strokeStyle = '#ffd23d'; m.lineWidth = 2; if (!tag.live) m.setLineDash([3, 3]);
+      m.beginPath(); m.arc(tx, ty, 5 * k, 0, Math.PI * 2); m.stroke(); m.setLineDash([]); m.lineWidth = 1;
+    }
+    const [mx, my] = this.toMap(drone.pos.x, drone.pos.z, size);
+    m.save();
+    m.translate(mx, my);
+    m.rotate(-drone.yaw); m.scale(k, k);
+    m.fillStyle = 'rgba(255,255,255,0.15)';
+    m.beginPath(); m.moveTo(0, 0); m.arc(0, 0, 40, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6); m.closePath(); m.fill();
+    m.fillStyle = '#ffdd33'; m.strokeStyle = '#000'; m.lineWidth = 1;
+    m.beginPath(); m.moveTo(0, -7); m.lineTo(5, 5); m.lineTo(0, 2); m.lineTo(-5, 5); m.closePath(); m.fill(); m.stroke();
+    m.restore();
+    if (size > MAP) this.labels(m, size, contacts, relays, tag, posts);
+  }
+
+  labels(m, size, contacts, relays, tag, posts) {
+    m.font = '600 14px system-ui, sans-serif'; m.textBaseline = 'top'; m.lineJoin = 'round';
+    const at = (x, z, text, color) => { const [px, py] = this.toMap(x, z, size); return { x: px, y: py, w: m.measureText(text).width, text, color }; };
+    const { pad } = this.baseInfo, groups = group(contacts);
+    const list = [...(tag ? [at(tag.x, tag.z, tag.live ? 'marqué' : 'marqué (dernière position)', '#ffd23d')] : []), ...posts.map((p) => at(p.pos.x, p.pos.z, 'VTOL en poste', '#5af0e6')), at(pad.x, pad.z, 'BASE', '#9fd0ff'), ...relays.map((q) => at(q.pos.x, q.pos.z, 'relais', '#5af0e6')),
+      ...groups.filter((g) => g.kind !== 'soldier').map((g) => at(g.x, g.z, g.text, g.kind === 'person' ? '#eef4f2' : '#ffd2cc')),
+      ...groups.filter((g) => g.kind === 'soldier').sort((a, b) => b.n - a.n).map((g) => at(g.x, g.z, g.text, '#ffb0a6'))];
+    m.strokeStyle = 'rgba(0,0,0,.85)'; m.lineWidth = 3.5;
+    layout(list, 17, 9, size).forEach((p, i) => {
+      if (!p) return;
+      m.strokeText(list[i].text, p.x, p.y); m.fillStyle = list[i].color; m.fillText(list[i].text, p.x, p.y);
+    });
+    m.lineWidth = 1;
+  }
+
+  update(dt, drone, view, link, targets, missions = null, sensor = '', relays = [], contacts = [], big = false, tag = null, posts = []) {
     this.frames++;
     this.fpsAcc += dt;
     this.acc += dt;
@@ -79,7 +184,7 @@ export class Hud {
     const wing = drone.fixedWing, vtol = drone.cfg.kind === 'vtol';
     e.vmax.textContent = drone.mode === 'stab' && !wing ? `${Math.round((drone.maxTilt * 180) / Math.PI)}°` : '—';
     e.type.textContent = drone.cfg.name.toUpperCase();
-    e.ammo.textContent = !drone.cfg.weapon ? (vtol ? 'aucune (caméra)' : 'aucune (F : activer)') : drone.kamikaze ? `charge (${WEAPONS[drone.cfg.weapon].name})`
+    e.ammo.textContent = !drone.cfg.weapon ? (vtol ? 'aucune (caméra zoom)' : `aucune (${this.input.name('fire')} : activer)`) : drone.kamikaze ? `charge (${WEAPONS[drone.cfg.weapon].name})`
       : `${'●'.repeat(drone.bombs)}${'○'.repeat(drone.cfg.bombs - drone.bombs)} ${WEAPONS[drone.cfg.weapon].name}`;
     e.ammo.className = drone.dropper && drone.bombs === 0 ? 'warn' : '';
     e.thr.textContent = `${Math.round(drone.throttle * 100)} %`;
@@ -100,6 +205,10 @@ export class Hud {
     const brg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
     e.home.textContent = dist < 5 ? '—' : `${dist < 1000 ? dist.toFixed(0) + ' m' : (dist / 1000).toFixed(2) + ' km'} ${Math.round(brg).toString().padStart(3, '0')}°`;
     e.score.textContent = `${targets.score.vehicles} vhc · ${targets.score.soldiers} sld`;
+    // vent ressenti, et sa direction par rapport au drone (↑ : il pousse vers l'avant)
+    const wv = Math.hypot(weather.wind.x, weather.wind.z) * gustAt(drone.time), to = Math.atan2(weather.wind.x, -weather.wind.z) + drone.yaw;
+    e.wind.textContent = `${Math.round(wv * 3.6)} km/h ${'↑↗→↘↓↙←↖'[((Math.round(to / (Math.PI / 4)) % 8) + 8) % 8]}`;
+    e.wind.parentElement.className = weather.key === 'wind' ? 'warn' : '';
     // état du drone : un carré par point de vie restant
     const hp = Math.max(0, drone.hp);
     const maxHp = drone.cfg.hp;
@@ -110,72 +219,15 @@ export class Hud {
     e.bat.textContent = `${Math.ceil(drone.charge * 100)} %`;
     e.batbar.textContent = '▮'.repeat(cells) + '▯'.repeat(5 - cells);
     e.bat.parentElement.className = lvl >= 3 ? 'crit' : lvl ? 'warn' : '';
-    e.view.textContent = view === 'chase' ? 'VUE POURSUITE' : `${view === 'fpv' ? 'VUE FPV' : 'CAMÉRA DE LARGAGE'} · ${sensor}`;
+    e.view.textContent = view === 'chase' ? 'VUE POURSUITE' : view === 'base' ? 'VUE DE LA BASE' : `${view === 'fpv' ? 'VUE FPV' : 'CAMÉRA DE LARGAGE'} · ${sensor}`;
     if (this.fpsAcc > 1) {
       e.fps.textContent = `${Math.round(this.frames / this.fpsAcc)} i/s`;
       this.frames = 0; this.fpsAcc = 0;
     }
 
-    // Mini-carte
-    const m = this.map;
-    m.drawImage(this.base, 0, 0);
-    // base : carré bleu + portée radio
-    const [bx, by] = this.toMap(b.x, b.z);
-    m.strokeStyle = 'rgba(120,190,255,0.35)'; m.setLineDash([3, 3]);
-    m.beginPath(); m.arc(bx, by, ((1050 * link.rangeK) / (2 * HALF)) * MAP, 0, Math.PI * 2); m.stroke();
-    m.setLineDash([]);
-    m.fillStyle = '#4aa8ff'; m.strokeStyle = '#000';
-    m.fillRect(bx - 3, by - 3, 6, 6); m.strokeRect(bx - 3, by - 3, 6, 6);
-    // relais radio en poste : point cyan et portée utile sous brouillage
-    for (const r of relays) {
-      const [rx, ry] = this.toMap(r.pos.x, r.pos.z);
-      m.strokeStyle = '#5af0e6'; m.setLineDash([4, 3]);
-      m.beginPath(); m.arc(rx, ry, (RELAY.radius / (2 * HALF)) * MAP, 0, Math.PI * 2); m.stroke();
-      m.setLineDash([]);
-      m.fillStyle = '#5af0e6'; m.strokeStyle = '#000';
-      m.beginPath(); m.arc(rx, ry, 3.5, 0, Math.PI * 2); m.fill(); m.stroke();
-    }
-    // véhicules repérés par le drone de reconnaissance, à leur dernière position connue
-    for (const v of targets.vehicles) {
-      if (!v.alive || !v.seen || v.objective) continue;
-      const [vx, vy] = this.toMap(v.seen.x, v.seen.z);
-      m.fillStyle = '#ff5a4a'; m.strokeStyle = '#000';
-      m.fillRect(vx - 2, vy - 2, 4, 4); m.strokeRect(vx - 2, vy - 2, 4, 4);
-    }
-    // véhicules détruits en jeu : croix rouges
-    m.strokeStyle = '#ff5a4a'; m.lineWidth = 1.5;
-    for (const v of targets.destroyed) {
-      const [vx, vy] = this.toMap(v.x, v.z);
-      m.beginPath(); m.moveTo(vx - 3, vy - 3); m.lineTo(vx + 3, vy + 3); m.moveTo(vx + 3, vy - 3); m.lineTo(vx - 3, vy + 3); m.stroke();
-    }
-    m.lineWidth = 1;
-    // mission : zone de recherche (orange) et objectifs repérés (losanges ; barrés une fois détruits)
-    if (missions?.active) {
-      const k = MAP / (2 * HALF);
-      for (const zone of missions.done ? [] : missions.zones) {
-        const [zx, zy] = this.toMap(zone.x, zone.z);
-        m.fillStyle = 'rgba(255,160,60,0.16)'; m.strokeStyle = 'rgba(255,170,70,0.9)';
-        m.setLineDash([4, 3]);
-        m.beginPath(); m.arc(zx, zy, zone.r * k, 0, Math.PI * 2); m.fill(); m.stroke();
-        m.setLineDash([]);
-      }
-      for (const o of missions.objs) {
-        if (!o.found || (o.kind === 'air' && !o.airborne)) continue;
-        const lim = HALF - 25; // drone encore hors de la carte : au bord
-        const [ox, oy] = this.toMap(Math.max(-lim, Math.min(lim, o.x)), Math.max(-lim, Math.min(lim, o.z)));
-        m.fillStyle = o.alive ? '#ff8a3d' : '#5a5a5a'; m.strokeStyle = '#000';
-        m.beginPath(); m.moveTo(ox, oy - 5); m.lineTo(ox + 4, oy); m.lineTo(ox, oy + 5); m.lineTo(ox - 4, oy); m.closePath(); m.fill(); m.stroke();
-      }
-    }
-    const [mx, my] = this.toMap(drone.pos.x, drone.pos.z);
-    m.save();
-    m.translate(mx, my);
-    m.rotate(-drone.yaw);
-    m.fillStyle = 'rgba(255,255,255,0.15)';
-    m.beginPath(); m.moveTo(0, 0); m.arc(0, 0, 40, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6); m.closePath(); m.fill();
-    m.fillStyle = '#ffdd33'; m.strokeStyle = '#000'; m.lineWidth = 1;
-    m.beginPath(); m.moveTo(0, -7); m.lineTo(5, 5); m.lineTo(0, 2); m.lineTo(-5, 5); m.closePath(); m.fill(); m.stroke();
-    m.restore();
+    const scene = { drone, link, targets, missions, relays, contacts, tag, posts };
+    this.drawMap(this.map, this.base, MAP, scene);
+    if (big) this.drawMap(this.big, this.bigBase ??= this.buildBase(this.marks, BIG), BIG, scene);
 
     // Compas
     const c = this.compass, CW = 360, CH = 34;

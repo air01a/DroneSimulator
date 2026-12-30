@@ -1,6 +1,7 @@
 // Chargement des ressources : textures de sol (regroupées en tableaux de textures) et ciel HDRI.
 import * as THREE from 'three';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { map } from './maps.js';
 
 // Ordre = indice de couche utilisé par terrain.js et le shader du sol
 export const GROUND_LAYERS = ['sparse_grass', 'withered_grass', 'farm_soil', 'brown_mud_02', 'burned_ground_01', 'gravel_road'];
@@ -69,11 +70,41 @@ export const PROP_LAYERS = [
   { name: 'bark_brown_02', scale: 1.2, tint: 0.5 },      // 7 écorce
   { name: 'corrugated_iron', scale: 2.0, tint: 0.5 },    // 8 tôle ondulée
 ];
-export const loadPropTextures = () => loadTextureSet(PROP_LAYERS.map((l) => l.name));
+// 9 enduit et enrobé propres du bourg : le béton, entièrement teinté
+if (map.peaceful) PROP_LAYERS.push({ name: 'concrete_wall_003', scale: 4, tint: 1 });
+export async function loadPropTextures() {
+  const set = await loadTextureSet(PROP_LAYERS.map((l) => l.name));
+  if (map.peaceful) calm(set.albedo, 9, 0.22);
+  return set;
+}
+// efface l'essentiel des salissures d'une couche : contraste réduit autour de sa couleur moyenne
+function calm({ image: { data } }, layer, k) {
+  const n = SIZE * SIZE * 4, a = layer * n, mean = [0, 0, 0];
+  for (let i = a; i < a + n; i += 4) for (let c = 0; c < 3; c++) mean[c] += data[i + c];
+  for (let i = a; i < a + n; i += 4) for (let c = 0; c < 3; c++) data[i + c] = mean[c] / (n / 4) * (1 - k) + data[i + c] * k;
+}
+
+function turnSky(tex, sunU, az) {
+  const { data, width, height } = tex.image, n = data.length / height, stride = n / width;
+  const k = ((Math.round((sunU - 0.5 - az / (2 * Math.PI)) * width) % width) + width) % width * stride;
+  const half = tex.type === THREE.HalfFloatType, max = half ? THREE.DataUtils.toHalfFloat(30) : 30;
+  const row = data.slice(0, n);
+  for (let y = 0; y < height; y++) {
+    row.set(data.subarray(y * n, (y + 1) * n));
+    for (let i = 0; i < n; i++) {
+      const v = row[(i + k) % n];
+      data[y * n + i] = stride === 4 && i % 4 === 3 ? v : Math.min(v, max); // demi-flottants positifs : même ordre que les entiers
+    }
+  }
+  tex.needsUpdate = true;
+}
 
 // Ciel HDRI + couleur moyenne juste au-dessus de l'horizon (pour accorder le brouillard)
-export async function loadSky() {
-  const tex = await new RGBELoader().loadAsync('assets/hdri/sky.hdr');
+// az : direction du soleil (rad) sur laquelle tourner l'image, dont le soleil est à la colonne `sunU` (0 à 1) ; le disque
+// solaire est écrêté : la lumière directe vient du soleil de la scène, pas de l'image
+export async function loadSky(file = 'sky', sunU = null, az = 0) {
+  const tex = await new RGBELoader().loadAsync(`assets/hdri/${file}.hdr`);
+  if (sunU !== null) turnSky(tex, sunU, az);
   tex.mapping = THREE.EquirectangularReflectionMapping;
   const { data, width, height } = tex.image;
   const read = tex.type === THREE.HalfFloatType ? (v) => THREE.DataUtils.fromHalfFloat(v) : (v) => v;

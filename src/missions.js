@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getHeight, frontZ, trenchLines } from './terrain.js';
 import { baseInfo, camoNet } from './base.js';
-import { MISSIONS, PHOTO, BUNKER_HP, boundProgress, fleetFor, fleetSize, jamming, usable } from './missionRules.js';
+import { MISSIONS, SPECIAL, PHOTO, BUNKER_HP, boundProgress, fleetFor, fleetSize, jamming, usable } from './missionRules.js';
 import { WEAPONS } from './weapons.js';
 import { difficulty } from './difficulty.js';
 import { nearestTarget } from './relay.js';
@@ -18,6 +18,8 @@ import { AirTarget } from './airTargets.js';
 import { fuze, sub } from './intercept.js';
 import { cooled, enemySight, spotSight } from './night.js';
 import { HEAT, makeHeat, ownHeat } from './sensors.js';
+import { cast, describePerson, score } from './manhunt.js';
+import { FLAT } from './townPlan.js';
 
 const R = Math.random;
 const rr = (a, b) => a + (b - a) * R();
@@ -406,8 +408,9 @@ function sees(x, y, z, p, n = 20) {
 }
 
 export class Missions {
-  constructor(scene, { targets, effects, colliders, models }) {
+  constructor(scene, { targets, effects, colliders, models, crowd = null }) {
     this.scene = scene;
+    this.crowd = crowd;   // habitants du bourg (citizens.js), seulement sur sa carte
     this.targets = targets;
     this.effects = effects;
     this.colliders = colliders;
@@ -418,6 +421,7 @@ export class Missions {
     this.done = false;
     this.time = 0;
     this.stock = null;    // appareils disponibles par type, celui en service compris (null : illimité)
+    this.jamAll = 0;      // signal perdu partout (campagne)
     this.posted = 0;      // relais radio en poste (ni en stock, ni perdus)
     this.total = 0;       // dotation de départ, tous types confondus
     this.failed = '';     // raison de l'échec, vide tant que la mission continue
@@ -429,15 +433,18 @@ export class Missions {
   clear() {
     for (const o of this.objs) if (o.kind === 'vehicle') this.targets.remove(o.v); else o.dispose();
     for (const s of this.crew) this.targets.soldiers.remove(s);
+    this.crowd?.clear();
+    this.hits = 0; this.plan = null; this.brief = '';
     this.objs = []; this.crew = [];
-    this.active = null; this.stock = null; this.zones = []; this.done = false; this.failed = ''; this.events = []; this.justDone = false;
+    this.active = null; this.stock = null; this.zones = []; this.done = false; this.failed = ''; this.events = []; this.justDone = false; this.jamAll = 0;
   }
 
   // fleet : appareils engagés (campagne) ; par défaut, la dotation de la mission
-  start(id, fleet = null) {
+  // threat : conséquence de la campagne (campaign.js), facultative
+  start(id, fleet = null, threat = null) {
     this.clear();
-    const def = MISSIONS.find((m) => m.id === id);
-    if (!def) return;
+    const def = [...MISSIONS, ...SPECIAL].find((m) => m.id === id);
+    if (!def || (def.special && !this.crowd)) return;
     this.active = def;
     this.time = 0;
     this.fleet = fleet ?? fleetFor(def, difficulty.key); // figée pour toute la mission
@@ -445,6 +452,39 @@ export class Missions {
     this.total = fleetSize(this.stock);
     this.posted = 0;
     this[id]();
+    this.jamAll = threat?.jam ?? 0;
+    for (const z of this.zones) z.r *= threat?.zone ?? 1;
+    if (threat?.guards) for (const o of this.objs.filter((q) => q.kind !== 'vehicle').slice(0, 2)) this.addCrew(o.x, o.z, Math.ceil(threat.guards / 2), 13, true);
+  }
+
+  // cible en ville : une personne tirée au sort parmi les habitants ; rien ne dit au joueur laquelle
+  manhunt() {
+    const { crowd } = this, plan = this.plan = cast();
+    crowd.setup(plan);
+    this.brief = `Signalement : ${describePerson(crowd.target.traits)} D'après nos sources, la cible ${plan.habit.text}. Chaque passant touché coûte des points.`;
+    this.zones = [{ x: 0, z: 0, r: FLAT.r0 * 0.62 }];
+    this.objs.push({
+      kind: 'person', name: `Cible « ${plan.name} »`, found: false, hp: 1, maxHp: 1,
+      get alive() { return crowd.target.alive; }, get x() { return crowd.target.x; }, get y() { return crowd.target.y; }, get z() { return crowd.target.z; },
+      updateHeat() {}, dispose() {},
+    });
+    this.stage = '';
+  }
+
+  // la cible s'est-elle enfuie ? annonces au fil de sa fuite
+  followTarget() {
+    const { crowd } = this, { state, alive } = crowd.target, before = this.stage;
+    if (!alive || this.done || this.failed) return;
+    if (crowd.alerted) this.stage = state;
+    if (crowd.escaped) this.fail('la cible a quitté le bourg en voiture');
+    if (this.stage === before) return;
+    const text = { panic: 'LA CIBLE FUIT', inside: 'LA CIBLE S\'EST MISE À L\'ABRI', tocar: 'LA CIBLE RESSORT, ELLE VA VERS SA VOITURE', incar: 'LA CIBLE S\'ENFUIT EN VOITURE' }[this.stage];
+    if (text) this.events.push(text);
+  }
+
+  // bilan sur 100 de la mission « cible en ville »
+  get rating() {
+    return score({ time: this.time, hit: this.hits, kamikazes: this.fleet.fpv - this.stock.fpv, alerted: this.crowd.alerted });
   }
 
   // rien dans un rayon r ? La grille des obstacles se lit case par case : on sonde aussi autour du point.
@@ -783,6 +823,7 @@ export class Missions {
     if (!this.active) return ev;
     if (!this.done && !this.failed) this.time += dt;
     if (this.active.id === 'assault') this.advance();
+    if (this.crowd && this.plan) { this.followTarget(); return ev; }
     this.updateAir(dt);
     if (this.active.limit && this.time >= this.active.limit && this.objs.some((o) => (o.kind === 'vehicle' ? o.mobile : o.alive))) this.fail(this.active.late);
     const gun = this.targets.gun;
@@ -872,7 +913,7 @@ export class Missions {
 
   // brouillage supplémentaire de la liaison radio au point p
   jam(p) {
-    let j = 0;
+    let j = this.jamAll;
     for (const o of this.objs) if (o.kind === 'jammer' && o.alive) j = Math.max(j, jamming(Math.hypot(p.x - o.x, p.y - o.y, p.z - o.z), o.heavy));
     return j;
   }
@@ -974,7 +1015,7 @@ export class Missions {
     const out = { destroyed: [], damaged: [] };
     if (!this.active) return out;
     for (const o of this.objs) {
-      if (!o.alive || o.kind === 'vehicle') continue;
+      if (!o.alive || o.kind === 'vehicle' || o.kind === 'person') continue; // habitants : voir Crowd.blast()
       const d = o.distance(p);
       if (o.kind === 'air') {
         if (d > (w.air ?? w.obj)) continue;
@@ -1022,11 +1063,11 @@ export class Missions {
       fx.sparks.burst(c, 90, 16);
       // munitions de 23 mm qui détonent
       for (let i = 0; i < 6; i++) {
-        fx.timers.push({ t: 0.5 + R() * 6, fn: () => {
+        fx.later(0.5 + R() * 6, () => {
           const q = c.clone().add(new THREE.Vector3(rr(-1, 1), rr(0, 0.8), rr(-1, 1)));
           fx.explode(q, false, 0.35);
           fx.sparks.burst(q, 40, 12);
-        } });
+        });
       }
       fx.addFire({ x: o.x, y: o.y + 0.6, z: o.z, scale: 0.5, fire: false });
     } else if (o.kind === 'd30') {
@@ -1045,11 +1086,11 @@ export class Missions {
       fx.sparks.burst(c, 160, 26);
       fx.shockwave(o.x, o.z, o.y, 26);
       for (let i = 0; i < 12; i++) {
-        fx.timers.push({ t: 0.4 + R() * R() * 15, fn: () => {
+        fx.later(0.4 + R() * R() * 15, () => {
           const q = c.clone().add(new THREE.Vector3(rr(-2.5, 2.5), rr(0, 1), rr(-2.5, 2.5)));
           fx.explode(q, false, rr(0.4, 1));
           fx.sparks.burst(q, 50, 18);
-        } });
+        });
       }
       fx.addFire({ x: o.x, y: o.y + 0.3, z: o.z, scale: 1, fire: true });
     } else if (o.kind === 'jammer') {
@@ -1092,6 +1133,7 @@ export class Missions {
       if (!o.alive) return 'abattu';
       return o.delay > 0 ? 'attendu' : o.plan.to ? `impact dans ${Math.ceil(o.left / o.speed / 5) * 5} s` : 'en vol';
     }
+    if (o.kind === 'person') return !o.alive ? 'neutralisée' : this.failed ? 'en fuite' : { panic: 'en fuite', inside: 'à l\'abri dans un bâtiment', tocar: 'va vers sa voiture', incar: 'en fuite, en voiture' }[this.stage] ?? 'à identifier';
     if (this.active.recon) return !o.alive ? agree(o.name, 'détruit') : o.sent ? 'images transmises' : o.filmed ? 'filmé, à rapporter' : o.found ? 'repéré' : 'à filmer';
     if (!o.alive) return agree(o.name, 'détruit');
     if (!o.found) return 'position inconnue';

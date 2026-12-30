@@ -3,9 +3,13 @@
 import * as THREE from 'three';
 import { patchSensor } from './sensors.js';
 
+// sol simplifié (niveau Bas) : une seule échelle de texture, sans relief
+export const groundUniforms = { uSimple: { value: 0 }, uWet: { value: 0 } } // uWet : sol mouillé par la pluie (0 à 1);
+
 export function makeGroundMaterial({ albedo, normal, means }) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, groundUniforms);
     shader.uniforms.tAlbedo = { value: albedo };
     shader.uniforms.tNormal = { value: normal };
     shader.uniforms.layerMean = { value: means };
@@ -30,7 +34,7 @@ export function makeGroundMaterial({ albedo, normal, means }) {
         uniform sampler2DArray tAlbedo;
         uniform sampler2DArray tNormal;
         uniform vec3 layerMean[6];
-        uniform float tintAmount;
+        uniform float tintAmount, uSimple, uWet;
         varying vec4 vW0;
         varying vec2 vW1;
         varying vec3 vWPos;
@@ -57,16 +61,18 @@ export function makeGroundMaterial({ albedo, normal, means }) {
             if (w < 0.01) continue;
             float l = float(i);
             vec3 a = textureGrad(tAlbedo, vec3(uvA, l), dxA, dyA).rgb;
+            mean += w * layerMean[i];
+            if (uSimple > 0.5) { alb += w * mix(a, layerMean[i], 0.9 * far); continue; }
             vec3 b = textureGrad(tAlbedo, vec3(uvB, l), dxB, dyB).rgb;
             alb += w * mix(a, b, 0.3 + 0.4 * far);
-            mean += w * layerMean[i];
             groundN += w * (textureGrad(tNormal, vec3(uvA, l), dxA, dyA).xy * 2.0 - 1.0);
           }
           groundN *= 1.0 - 0.75 * far;
           vec3 ratio = clamp(vColor.rgb / max(mean, vec3(0.01)), 0.35, 2.2);
-          diffuseColor.rgb = mix(alb, alb * ratio, tintAmount);
+          diffuseColor.rgb = mix(alb, alb * ratio, tintAmount) * (1.0 - 0.4 * uWet);
         }`)
       .replace('#include <color_fragment>', '')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness - uWet * (0.42 + 0.12 * vW0.w);') // la boue brille plus
       .replace('#include <normal_fragment_maps>', /* glsl */`
         {
           vec3 nW = normalize(vWNormal);

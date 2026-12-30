@@ -1,24 +1,30 @@
-// Sons : échantillons et propagation. Lancer : node --test tests/*.test.mjs
+// Sons : fichiers, point d'écoute et propagation. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blastNear, blastFar, rifle, cannon, hiss, heard, panOf, ENGINES, engineRate, doppler } from '../src/soundSynth.js';
+import { existsSync } from 'node:fs';
+import { heard, panOf, ENGINES, ENEMY_ENGINES, engineRate, playRate, doppler } from '../src/soundRules.js';
+import { Sound } from '../src/sound.js';
 import { MISSIONS } from '../src/missionRules.js';
 
-const RATE = 24000;
-const rms = (a, from, to) => Math.sqrt(a.slice(from * RATE, to * RATE).reduce((s, v) => s + v * v, 0) / ((to - from) * RATE));
+const asked = [];
+globalThis.fetch = async (url) => { asked.push(url); return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) }; };
+const newSound = () => new Sound({ pad: { x: 10, y: 2, z: 20 }, yaw: 0 });
 
-test('échantillons valides, sans saturation, qui s\'éteignent sans clic', () => {
-  for (const make of [blastNear, blastFar, rifle, cannon]) {
-    const a = make(RATE), end = a.length / RATE;
-    assert.ok(a.every((v) => Number.isFinite(v) && Math.abs(v) <= 0.91), make.name);
-    assert.ok(rms(a, end * 0.9, end) < 0.1 * rms(a, 0, end * 0.2), make.name);
-    assert.ok(Math.abs(a[a.length - 1]) < 0.001, make.name);
-  }
+test('chaque son demandé par le jeu existe', () => {
+  newSound();
+  for (const e of [...Object.values(ENGINES), ...Object.values(ENEMY_ENGINES)]) assert.ok(asked.includes(`assets/sounds/drone_${e.loop}.ogg`), e.loop);
+  for (const url of asked) assert.ok(existsSync(new URL(`../${url}`, import.meta.url)), url);
 });
 
-test('le bruit en boucle se raccorde sans saut', () => {
-  const a = hiss(RATE, 2, 320);
-  assert.ok(Math.abs(a[0] - a[a.length - 1]) < 0.1);
+test('point d\'écoute : la caméra en vue drone, le poste du pilote sinon', () => {
+  const s = newSound(), h = Math.SQRT1_2;
+  s.listen({ position: { x: 500, y: 60, z: -300 }, quaternion: { x: 0, y: h, z: 0, w: h } }); // tournée vers l'ouest
+  assert.equal(s.ear.x, 500);
+  assert.ok(Math.abs(s.ear.yaw - Math.PI / 2) < 1e-9);
+  s.listen({ position: { x: 0, y: 0, z: 0 }, quaternion: { x: -h, y: 0, z: 0, w: h } }); // regard à la verticale vers le bas
+  assert.ok(Math.abs(s.ear.yaw) < 1e-9);
+  s.listen(null);
+  assert.deepEqual(s.ear, { x: 10, y: 2, z: 20, yaw: 0 });
 });
 
 test('avec la distance : plus tard, moins fort, moins d\'aigus', () => {
@@ -46,4 +52,9 @@ test('Doppler : plus aigu à l\'approche, plus grave en s\'éloignant', () => {
   assert.ok(doppler(p, { x: 0, y: 0, z: 36 }, ear) > 1.1);
   assert.ok(doppler(p, { x: 0, y: 0, z: -36 }, ear) < 0.91);
   assert.equal(doppler(p, { x: 36, y: 0, z: 0 }, ear), 1);
+});
+
+test('le régime change la hauteur du moteur, sans l\'écraser au ralenti', () => {
+  assert.equal(playRate(1), 1);
+  assert.ok(playRate(0.35) > 0.45 && playRate(0.35) < playRate(1) && playRate(1) < playRate(1.8));
 });

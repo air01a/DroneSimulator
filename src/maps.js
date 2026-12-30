@@ -81,10 +81,38 @@ export const MAPS = {
   },
 };
 
+// Bourg de la mission civile (townPlan.js) : hors du front, sans combat. Choisi par la mission, pas dans le menu des terrains.
+//  peaceful : ni cratères, ni tranchées, ni épaves, ni obstacles antichars ; la ligne de front est rejetée hors de la carte
+export const TOWN = {
+  name: 'Bourg', seed: 5150, peaceful: true,
+  relief: [10, 5, 0.0018, 1.5, 0.005],
+  river: null,
+  front: { z0: -6000, a1: 0, l1: 1, p1: 0, a2: 0, l2: 1, p2: 0 },
+  base: { x: -40, z: 330 },
+  grid: [190, 320], fields: [0, 2, 4, 5, 6, 1],
+  villages: [], roads: [['v', 420], ['u', -430]],
+  hedges: 0.9, woods: { n: 26, r: [30, 60], density: 0.018, front: 0.4, spread: 1200 }, clearRoads: true,
+};
+
 export const mapKey = (saved) => (Object.hasOwn(MAPS, saved ?? '') ? saved : 'valley');
 
 const saved = (() => { try { return localStorage.getItem('drone.map'); } catch { return null; } })();
-export const map = { key: mapKey(saved), ...MAPS[mapKey(saved)] };
+// lieu demandé par une mission, le temps de l'onglet : le terrain choisi dans le menu n'est pas oublié
+const place = (() => { try { return sessionStorage.getItem('drone.place'); } catch { return null; } })();
+export const map = place === 'town' ? { key: 'town', ...TOWN } : { key: mapKey(saved), ...MAPS[mapKey(saved)] };
+
+// Lieu et mission du prochain chargement (place : 'town' ou null) ; faux si le stockage est indisponible
+export function setPlace(where, pending) {
+  try {
+    if (where) sessionStorage.setItem('drone.place', where); else sessionStorage.removeItem('drone.place');
+    sessionStorage.setItem('drone.pending', pending);
+    return true;
+  } catch { return false; }
+}
+// mission à proposer après un changement de lieu, une seule fois
+export function takePending() {
+  try { const id = sessionStorage.getItem('drone.pending'); sessionStorage.removeItem('drone.pending'); return id; } catch { return null; }
+}
 
 // mémorise le terrain du prochain chargement ; faux si le stockage est indisponible
 export function setMap(key) {

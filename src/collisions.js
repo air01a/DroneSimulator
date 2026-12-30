@@ -67,13 +67,13 @@ export class Colliders {
     return it;
   }
 
-  // l'objet `it` touche-t-il la sphère (x, y, z, r) ?
-  test(it, x, y, z, r) {
+  // l'objet `it` touche-t-il la sphère (x, y, z, r) ? down : étendue vers le bas (patins d'un drone), r par défaut
+  test(it, x, y, z, r, down = r) {
     if (it.t === 2) {
       const dx = x - it.x, dy = y - it.y, dz = z - it.z, R = it.r + r;
       return dx * dx + dy * dy + dz * dz < R * R;
     }
-    if (y + r < it.y0 || y - r > it.y1) return false;
+    if (y + r < it.y0 || y - down > it.y1) return false;
     const dx = x - it.x, dz = z - it.z;
     if (it.t === 0) {
       const R = it.r + r;
@@ -85,13 +85,25 @@ export class Colliders {
     return ex * ex + ez * ez < r * r;
   }
 
-  // renvoie l'objet touché par la sphère (x, y, z, r), ou null
-  hit(x, y, z, r) {
+  // renvoie l'objet touché par la sphère (x, y, z, r), ou null. `down` ne vaut que pour le décor fixe :
+  // sans lui, la sphère d'un drone dépasse sous ses patins et heurte ce qu'il survole ou ce sur quoi il se pose
+  hit(x, y, z, r, down = r) {
     for (const it of this.dynamic) if (!it.off && this.test(it, x, y, z, r)) return it;
     const list = this.grid.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)));
     if (!list) return null;
-    for (const it of list) if (this.test(it, x, y, z, r)) return it;
+    for (const it of list) if (this.test(it, x, y, z, r, down)) return it;
     return null;
+  }
+
+  // part (0 à 1) du trajet a → b libre de tout mur ; les poteaux et les arbres ne comptent pas (caméra de poursuite)
+  clearTo(a, b, r) {
+    const n = Math.max(1, Math.ceil(a.distanceTo(b) / 0.15));
+    for (let i = 1; i <= n; i++) {
+      const u = i / n, x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u, z = a.z + (b.z - a.z) * u;
+      const list = this.grid.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)));
+      if (list?.some((it) => it.t === 1 && this.test(it, x, y, z, r))) return (i - 1) / n;
+    }
+    return 1;
   }
 
   // point de la surface de l'objet le plus proche de p, et normale sortante (pour les traces d'impact)

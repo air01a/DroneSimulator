@@ -1,3 +1,5 @@
+import { weather } from './weather.js';
+
 // Jour / nuit et capteurs du drone : règles du jeu, sans dépendance au rendu (testées dans tests/night.test.mjs).
 
 const NIGHT_SIGHT = 0.5; // la nuit, l'ennemi voit deux fois moins loin
@@ -14,9 +16,9 @@ export function setNight(on) {
 }
 
 // facteur sur la portée d'engagement des tireurs ennemis
-export const enemySight = () => (night.on ? NIGHT_SIGHT : 1);
+export const enemySight = () => (night.on ? NIGHT_SIGHT : 1) * weather.sight;
 // facteur sur la distance de repérage d'un objectif par la caméra du drone
-export const spotSight = (sensor) => (night.on && sensor !== 'thermal' ? NIGHT_SIGHT : 1);
+export const spotSight = (sensor) => (sensor === 'thermal' ? weather.thermal : (night.on ? NIGHT_SIGHT : 1) * weather.spot);
 
 export const sensorsFor = (type) => (THERMAL_DRONES.has(type) ? ['day', 'ir', 'thermal'] : ['day', 'ir']);
 export function nextSensor(sensor, type) {

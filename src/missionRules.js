@@ -38,7 +38,7 @@ export const MISSIONS = [
     id: 'blackout', name: 'Zone brouillée', fleet: { fpv: 3, mavic: 0, bomber: 1, wing: 1, vtol: 0, relay: 2, interceptor: 0 },
     hint: 'Inaccessible sans relais radio : le poster, puis frapper',
     brief: 'Une station de brouillage lourde, gardée par un canon ZU-23-2, coupe toute liaison à moins de 400 m environ. Postez un drone '
-      + 'relais en hauteur (F pour l\'activer) entre la base et la zone, puis frappez les deux objectifs. Si le relais est abattu, le signal tombe.',
+      + 'relais en hauteur ({fire} pour l\'activer) entre la base et la zone, puis frappez les deux objectifs. Si le relais est abattu, le signal tombe.',
   },
   {
     id: 'arty', name: "Batterie d'artillerie", fleet: { fpv: 4, mavic: 1, bomber: 1, wing: 1, vtol: 1, relay: 0, interceptor: 0 },
@@ -76,13 +76,22 @@ export const MISSIONS = [
     deadline: 'fin du réglage', late: 'les observateurs ont réglé le tir ennemi',
     hint: "Abattre deux drones d'observation avec l'intercepteur",
     brief: "Deux drones d'observation tournent au-dessus du front et règlent le tir ennemi. Décollez avec l'intercepteur, visez le "
-      + 'repère vert (point de rencontre), puis X à portée : il se guide seul et explose au passage. Abattez les deux à temps.',
+      + 'repère vert (point de rencontre), puis {guide} à portée : il se guide seul et explose au passage. Abattez les deux à temps.',
   },
   {
     id: 'swarm', name: "Vague d'attaque", first: 'interceptor', fleet: { fpv: 1, mavic: 0, bomber: 0, wing: 0, vtol: 0, relay: 0, interceptor: 7 }, leaks: 1,
     hint: "Cinq drones d'attaque visent nos lignes, un seul peut passer",
     brief: "Cinq drones d'attaque arrivent du nord l'un après l'autre et piquent sur nos lignes. Interceptez-les avant : la mission "
-      + "échoue si deux passent. Visez le repère vert, puis X à portée pour laisser l'intercepteur se guider.",
+      + "échoue si deux passent. Visez le repère vert, puis {guide} à portée pour laisser l'intercepteur se guider.",
+  },
+];
+
+// Missions à part, hors campagne : elles ont leur propre carte (voir setPlace dans maps.js)
+export const SPECIAL = [
+  {
+    id: 'manhunt', name: 'Cible en ville', special: true, first: 'vtol', fleet: { fpv: 3, mavic: 0, bomber: 0, wing: 0, vtol: 1, relay: 0, interceptor: 0 },
+    hint: 'Un bourg paisible, un officier en civil à identifier, des passants à épargner',
+    brief: 'Un officier ennemi se cache en civil dans un bourg.',
   },
 ];
 

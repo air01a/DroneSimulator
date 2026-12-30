@@ -1,10 +1,11 @@
 // Génération du terrain : relief, rivière, parcelles, routes, ligne de front,
 // tranchées et cratères. Tout est procédural et déterministe.
 import * as THREE from 'three';
-import { HEAT, setHeat } from './sensors.js';
 import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
 import { rand, range, gauss, hash2 } from './rng.js';
 import { map } from './maps.js';
+import { makeWater } from './water.js';
+import { FLAT, LEVEL, ROADS, ROAD_HALF, WALK, onApron, onPlaza, roadGap, trackGap, wayNear, wayPoint } from './townPlan.js';
 
 export const HALF = 800;              // demi-taille de la zone détaillée (m)
 export const SEG = 640;               // subdivisions de la zone détaillée
@@ -50,14 +51,28 @@ export function frontDensity(x, z) {
 }
 
 export function baseHeight(x, z) {
+  const h = natural(x, z);
+  if (!map.peaceful) return h;
+  const [u, v] = toUV(x, z), { d, s, way } = wayNear(u, v), k = wayBed(d);
+  return k ? lerp(h, natural(...fromUV(...wayPoint(way, s))), k) : h; // assise de la route : plate en travers
+}
+const wayBed = (d) => 1 - smoothstep(5.5, 24, d);
+function natural(x, z) {
   const [h0, a1, f1, a2, f2] = relief;
   let h = h0 + a1 * noise2(x * f1, z * f1, 0.3) + a2 * noise2(x * f2, z * f2, 1.7);
   const d = riverDist(x, z);
   h = lerp(Math.min(h, 3 + h * 0.25), h, smoothstep(40, 280, d)); // vallée
   h = lerp(WATER_Y - 2.6, h, smoothstep(9, 38, d));               // lit de la rivière
-  return h;
+  return lerp(h, LEVEL, townFlat(x, z));
 }
-const detailHeight = (x, z) =>
+// bourg (carte paisible) : 1 sur le terrain aplani, 0 loin autour
+export function townFlat(x, z) {
+  if (!map.peaceful) return 0;
+  const [u, v] = toUV(x, z);
+  return 1 - smoothstep(FLAT.r0, FLAT.r1, Math.hypot(u - FLAT.u, v - FLAT.v));
+}
+const detailHeight = (x, z) => (1 - townFlat(x, z)) * (map.peaceful ? 1 - wayBed(wayNear(...toUV(x, z)).d) : 1) * reliefDetail(x, z);
+const reliefDetail = (x, z) =>
   1.1 * noise2(x * 0.028, z * 0.028, 5.1) + 0.3 * noise2(x * 0.11, z * 0.11, 9.3);
 
 // ---------------------------------------------------------------- Parcellaire
@@ -116,6 +131,7 @@ function makeVillage({ x, z, axis, len, street, du = 0, dv = 0, ...opts }) {
   villages.push({ cx, cz, dir, perp, len, ...opts });
 }
 map.villages.forEach(makeVillage);
+if (map.peaceful) for (const r of ROADS) streets.push({ axis: r.axis === 'u' ? 'v' : 'u', val: r.at, a: r.a, b: r.b });
 for (const [axis, p] of map.roads) {
   const list = axis === 'u' ? roadsU : roadsV, i = nearest(axis === 'u' ? uLines : vLines, p);
   if (!list.includes(i)) list.push(i);
@@ -140,6 +156,7 @@ function roadDist(u, v) {
     const [w, t] = s.axis === 'u' ? [u, v] : [v, u];
     d = Math.min(d, Math.hypot(w - s.val, Math.max(0, s.a - t, t - s.b)));
   }
+  if (map.peaceful) d = Math.min(d, wayNear(u, v).d - 1, trackGap(u, v)); // - 1 : accotements
   return d;
 }
 export const roadDistAt = (x, z) => roadDist(...toUV(x, z));
@@ -194,7 +211,12 @@ export function groundColor(x, z, out, w) {
   const vf = villageFactor(x, z);
   if (vf > 0) mixL(out, w, 'garden', vf * 0.6);
 
-  const rd = roadDist(u, v);
+  const far = map.peaceful && Math.max(Math.abs(x), Math.abs(z)) > HALF; // sommets trop espacés pour y peindre une route
+  const rd = far ? Infinity : roadDist(u, v);
+  if (map.peaceful && Math.hypot(u, v) < FLAT.r0) { // bourg : pelouse, sol nu sous la chaussée, les trottoirs et la place
+    mixL(out, w, 'garden', 0.8);
+    if (roadGap(u, v) < ROAD_HALF + WALK + 0.6 || onPlaza(u, v) || onApron(u, v)) mixL(out, w, 'road', 1);
+  }
   if (rd < 4.5) mixL(out, w, 'road', 1 - smoothstep(2.4, 4.5, rd));
 
   const rv = riverDist(x, z);
@@ -216,6 +238,7 @@ export const craters = [];
 export const trenchLines = [];
 
 function genFeatures() {
+  if (map.peaceful) return;
   const M = PLAY_HALF - 25;
 
   // Cratères : concentrés autour de la ligne de front
@@ -362,6 +385,14 @@ export function getHeight(x, z) {
   return h0 + (h1 - h0) * tz;
 }
 
+// Hauteur affichée du sol, terrain lointain compris (mailles de 25 m) : pour y poser les routes
+export function shownHeight(x, z) {
+  if (Math.max(Math.abs(x), Math.abs(z)) <= HALF) return getHeight(x, z);
+  const c = (2 * OUTER_HALF) / OUTER_SEG, fx = (x + OUTER_HALF) / c, fz = (z + OUTER_HALF) / c, i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j;
+  const h = (a, b) => baseHeight((i + a) * c - OUTER_HALF, (j + b) * c - OUTER_HALF), hb = h(0, 1), hd = h(1, 0);
+  return tx + tz < 1 ? h(0, 0) * (1 - tx - tz) + hd * tx + hb * tz : h(1, 1) * (tx + tz - 1) + hb * (1 - tx) + hd * (1 - tz);
+}
+
 function segDist(px, pz, ax, az, bx, bz) {
   const dx = bx - ax, dz = bz - az;
   const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz)));
@@ -477,8 +508,11 @@ export function buildTerrain(scene, groundMat) {
     }
   }
 
-  // 3b. Base : fosse de décollage au fond plat, creusée dans le terrain aplani
-  {
+  // 3b. Base : fosse de décollage au fond plat, creusée dans le terrain aplani (au bourg : herbe foulée autour de la voiture)
+  if (map.peaceful) {
+    const [i0, i1] = cellRange(BASE.x - 8, BASE.x + 8), [j0, j1] = cellRange(BASE.z - 8, BASE.z + 8);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) setCol(j * W + i, 'road', 0.75 * (1 - smoothstep(2.5, 7, Math.hypot(-HALF + i * CELL - BASE.x, -HALF + j * CELL - BASE.z))));
+  } else {
     const P = BASE.pit, R = P + 2.2;
     const [i0, i1] = cellRange(BASE.x - R, BASE.x + R);
     const [j0, j1] = cellRange(BASE.z - R, BASE.z + R);
@@ -506,12 +540,21 @@ export function buildTerrain(scene, groundMat) {
     }
   }
   const index = new Uint32Array(SEG * SEG * 6);
+  // triangles rangés par secteurs, dessinés séparément : ceux qui sont hors champ ne coûtent rien
+  const SECT = 80, tiles = [];
   let k = 0;
-  for (let j = 0; j < SEG; j++) {
-    for (let i = 0; i < SEG; i++) {
-      const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
-      index[k++] = a; index[k++] = c; index[k++] = b;
-      index[k++] = b; index[k++] = c; index[k++] = d;
+  for (let j0 = 0; j0 < SEG; j0 += SECT) {
+    for (let i0 = 0; i0 < SEG; i0 += SECT) {
+      const start = k, box = new THREE.Box3();
+      for (let j = j0; j < j0 + SECT; j++) {
+        for (let i = i0; i < i0 + SECT; i++) {
+          const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
+          index[k++] = a; index[k++] = c; index[k++] = b;
+          index[k++] = b; index[k++] = c; index[k++] = d;
+          box.expandByPoint(new THREE.Vector3(pos[a * 3], heights[a], pos[a * 3 + 2])).expandByPoint(new THREE.Vector3(pos[d * 3], heights[d], pos[d * 3 + 2]));
+        }
+      }
+      tiles.push({ index: index.subarray(start, k), box });
     }
   }
   const geo = new THREE.BufferGeometry();
@@ -522,9 +565,16 @@ export function buildTerrain(scene, groundMat) {
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   geo.computeVertexNormals();
 
-  const terrain = new THREE.Mesh(geo, groundMat);
-  terrain.receiveShadow = true;
-  scene.add(terrain);
+  for (const { index: part, box } of tiles) {
+    const g = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(geo.attributes)) g.setAttribute(name, a); // sommets communs à tous les secteurs
+    g.setIndex(new THREE.BufferAttribute(part, 1));
+    g.boundingBox = box;
+    g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const tile = new THREE.Mesh(g, groundMat);
+    tile.receiveShadow = true;
+    scene.add(tile);
+  }
   terrainGeo = geo;
 
   // 5. Terrain lointain (jusqu'à l'horizon, sous le brouillard)
@@ -554,11 +604,5 @@ export function buildTerrain(scene, groundMat) {
   scene.add(outer);
 
   // 6. Eau
-  const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(OUTER_HALF * 2, OUTER_HALF * 2).rotateX(-Math.PI / 2),
-    setHeat(new THREE.MeshStandardMaterial({ color: 0x46544f, roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.9 }), HEAT.water)
-  );
-  water.position.y = WATER_Y;
-  water.receiveShadow = true;
-  scene.add(water);
+  scene.add(makeWater(OUTER_HALF * 2));
 }

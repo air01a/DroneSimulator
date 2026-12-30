@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  getHeight, villages, uLines, vLines, roadsU, roadsV, fromUV, frontZ, frontDensity,
+  getHeight, villages, uLines, vLines, roadsU, roadsV, fromUV, toUV, frontZ, frontDensity,
   riverDist, riverX, hasRiver, villageFactor, streets, roadDistAt, noise2, WATER_Y, PLAY_HALF,
 } from './terrain.js';
 import { map } from './maps.js';
@@ -14,12 +14,15 @@ import { PROP_LAYERS } from './assets.js';
 import { Forest } from './trees.js';
 import { Colliders } from './collisions.js';
 import { buildBase } from './base.js';
-import { instanced } from './models.js';
+import { InstancedLod } from './lod.js';
 import { BASE, OLD_BASE } from './terrain.js';
 import { baseInfo } from './base.js';
+import { FLAT, trackGap, wayNear } from './townPlan.js';
+import { buildCarBase } from './carBase.js';
+import { buildTown } from './town.js';
 
 // Indices des matériaux texturés (voir PROP_LAYERS dans assets.js)
-const T = { plaster: 0, brick: 1, sheet: 2, concrete: 3, wood: 4, olive: 5, rust: 6, bark: 7, iron: 8, none: NO_TEXTURE };
+const T = { plaster: 0, brick: 1, sheet: 2, concrete: 3, wood: 4, olive: 5, rust: 6, bark: 7, iron: 8, clean: 9, none: NO_TEXTURE };
 let propTextures = null;
 let colliders = null; // volumes de collision (voir collisions.js)
 
@@ -95,7 +98,10 @@ class Builder {
 
 const trees = []; // {x, y, z, s, kind, state}
 
-function addTree(x, z, s, kind = 'field') {
+const onWay = (x, z, m) => { const [u, v] = toUV(x, z); return wayNear(u, v).d < m || trackGap(u, v) < m - 2; };
+function addTree(x, z, s, kind = 'field', planned = false) {
+  if (map.peaceful && !planned && Math.hypot(...toUV(x, z)) < FLAT.r0) return; // bourg : seulement les arbres du plan
+  if (map.peaceful && onWay(x, z, 6.5)) return; // la chaussée et le chemin restent libres
   if (Math.abs(x) > 1350 || Math.abs(z) > 1350) return;
   if (riverDist(x, z) < 20) return;
   if (Math.hypot(x - OLD_BASE.x, z - OLD_BASE.z) < OLD_BASE.radius + 4) return; // (ancienne base : garde les tirages)
@@ -539,7 +545,7 @@ function buildPoles(B) {
     const ang = axis === 'u' ? Math.atan2(-Math.cos(0.21), -Math.sin(0.21)) : Math.atan2(-Math.sin(0.21), Math.cos(0.21));
     for (let t = -780; t < 780; t += 42) {
       const [x, z] = axis === 'u' ? fromUV(val + 6.5, t) : fromUV(t, val + 6.5);
-      if (Math.abs(x) > 770 || Math.abs(z) > 770 || riverDist(x, z) < 30) continue;
+      if (Math.abs(x) > 770 || Math.abs(z) > 770 || riverDist(x, z) < 30 || (map.peaceful && onWay(x, z, 5))) continue;
       const fd = frontDensity(x, z);
       if (rand() < fd * 0.35) continue; // poteau arraché
       const tilt = rand() < fd * 0.5 ? range(0.2, 1.45) : range(0, 0.04);
@@ -615,7 +621,7 @@ function buildHedgehogs(scene, model) {
       colliders.cylinder(xx, zz, 0.75, ty - 1, ty + 1.5);
     }
   }
-  scene.add(instanced(model, mats));
+  return new InstancedLod(scene, model, mats);
 }
 
 export function buildProps(scene, textures, foliage, models) {
@@ -627,21 +633,25 @@ export function buildProps(scene, textures, foliage, models) {
   houseModels = models.houses ?? null;
   housePlaced.clear();
   buildVillages(B, burning, marks);
+  const town = map.peaceful ? buildTown({ B, Builder, frame, T, colliders, scene, marks, house, addTree, models: models.town, material: (o) => makePropMaterial(propTextures, PROP_LAYERS, { vertexColors: true, ...o }) }) : null;
   const houseMeshes = buildHouseInstances(scene);
-  buildWrecks(B, burning, marks, scene, models);
+  if (!map.peaceful) buildWrecks(B, burning, marks, scene, models);
   buildPoles(B);
   const bags = [], crates = [], objects = [];
-  buildBase(B, { frame, T, colliders, truck, bags, crates, objects });
+  if (map.peaceful) buildCarBase(B, { frame, T, colliders, car: models.car, objects });
+  else buildBase(B, { frame, T, colliders, truck, bags, crates, objects });
   scene.add(...objects);
-  scene.add(instanced(models.bag, bags), instanced(models.crate, crates));
+  const lods = map.peaceful ? [] : [new InstancedLod(scene, models.bag, bags), new InstancedLod(scene, models.crate, crates)];
   const staticMesh = B.build();
   scene.add(staticMesh);
   treeRows();
   // quelques arbres autour de la base pour la masquer (après les autres : ne change pas les tirages)
   for (const [x, z, k] of baseInfo.trees ?? []) trees.push({ x, y: getHeight(x, z), z, s: k, kind: 'broad', state: 'ok' });
-  buildBrokenTrunks(scene);
+  if (!map.peaceful) buildBrokenTrunks(scene);
   const forest = new Forest(scene, trees.filter((t) => t.state !== 'broken'), foliage, propTextures, colliders);
-  buildTeeth(scene);
-  buildHedgehogs(scene, models.hedgehog);
-  return { burning, marks, forest, colliders, staticMesh, houseMeshes };
+  if (!map.peaceful) {
+    buildTeeth(scene);
+    lods.push(buildHedgehogs(scene, models.hedgehog));
+  }
+  return { burning, marks, forest, colliders, staticMesh, houseMeshes: town ? [...houseMeshes, ...town] : houseMeshes, lods };
 }

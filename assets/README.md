@@ -1,6 +1,6 @@
 # Ressources
 
-Toutes issues de [Poly Haven](https://polyhaven.com), licence **CC0** (domaine public, aucune attribution requise).
+Textures et ciels issus de [Poly Haven](https://polyhaven.com), licence **CC0** (domaine public, aucune attribution requise).
 
 | Fichier | Source |
 |---|---|
@@ -23,6 +23,7 @@ Toutes issues de [Poly Haven](https://polyhaven.com), licence **CC0** (domaine p
 | foliage/tree_small_02_leaves_* | feuilles de https://polyhaven.com/a/tree_small_02 (non utilisées pour l'instant) |
 | foliage/grass_* | https://polyhaven.com/a/grass_medium_01 (couleur sèche, verte, transparence) |
 | hdri/sky.hdr | https://polyhaven.com/a/overcast_soil_puresky (2K) |
+| hdri/sky_clear.hdr | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky (2K) |
 
 `_diff` = couleur, `_nor` = carte de normales (convention OpenGL), résolution 1K.
 
@@ -59,6 +60,9 @@ le jeu les recentre et les met à l'échelle au chargement (`src/models.js`), et
 | models/wing.glb | « Fixed-Wing drone » — https://sketchfab.com/3d-models/fixed-wing-drone-2bdfe746bbfe47bea86b91924d9b1cef | Hakiem (@malehakim) |
 | models/radar_p18.glb | « P-18 Terek Radar (Spoon Rest D) on Ural-4320 » — https://sketchfab.com/3d-models/p-18-terek-radar-spoon-rest-d-on-ural-4320-5958ea3b6776430e9df24e5cb1b2d5bc (page marquée « Generated with AI » ; camion : Oural de Brout) | xFORTUNAx |
 | models/d30.glb | « D-30 122 mm howitzer in firing position » — https://sketchfab.com/3d-models/d-30-122-mm-howitzer-in-firing-position-7724ed9091a494ca21673c65fafaf96 (page marquée « Generated with AI ») | renat3846 |
+| models/citizens.glb | « Citizen NPC Pack 1 Character Lowpoly Mobile » — https://sketchfab.com/3d-models/citizen-npc-pack-1-character-lowpoly-mobile-711ee48bcf80426bbf98ad01e1b9da1c | 00amza (@00amza) |
+| models/cars.glb | « Zhiguli Soviet Cars » — https://sketchfab.com/3d-models/zhiguli-soviet-cars-7c3f4bee5d37401d853d2206dc7859fc | spacelynxcanfly |
+| models/buildings.glb | « European Buildings Asset Pack 2 » — https://sketchfab.com/3d-models/european-buildings-asset-pack-2-43bcba64950045d586fd571b46b573f5 | EddyNL |
 
 Adaptations faites au chargement (fichiers inchangés) : véhicules fusionnés par matériau, réorientés et mis à
 l'échelle réelle, BTR-80 teinté vert olive, croix tactiques blanches du T-72B3 effacées de sa texture, épave de
@@ -71,5 +75,32 @@ agricole repeint en vert olive (texture recolorée), mis à l'échelle d'un hexa
 de 3 grenades RKG-3 ajouté ; aile volante : extrados camouflé (couleurs par sommet), hélice propulsive ajoutée.
 Radar P-18 : tête d'antenne animée (rotation), filet de camouflage ajouté. D-30 : teinté vert, drapeau peint sur
 le bouclier effacé de la texture, filet et caisses d'obus ajoutés. Les deux deviennent calcinés une fois détruits.
+Habitants (sans squelette dans le fichier) : squelette et animations du soldat adaptés à chaque modèle, buste et bras refaits, doublons teintés.
+Habitants et voitures ne sont chargés que sur la carte du bourg.
 
 `tools/preview.html?m=<nom>&v=persp|top|side|front` affiche un modèle et sa boîte englobante (outil de mise au point).
+
+## Sons — Freesound, licence CC0
+
+Licence [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) vérifiée sur la page de chaque son le 30/12/2026 : aucune attribution
+requise. Fichiers fabriqués à partir des aperçus publics (Ogg) par `python3 tools/make_sounds.py` : découpe, égalisation, mise à niveau, boucles refermées.
+
+| Fichier (sounds/*.ogg) | Source | Auteur |
+|---|---|---|
+| blast_near_1, blast_far_3 | « Cannon Shot » — https://freesound.org/s/187767/ | qubodup |
+| blast_near_2 | « Explosion 2 » — https://freesound.org/s/165910/ | Deganoth |
+| blast_near_3 | « Cannon explosion sound 4 » — https://freesound.org/s/621003/ | SamsterBirdies |
+| blast_far_1 | « Explosion Test » — https://freesound.org/s/335152/ | Apenguin73 |
+| blast_far_2 | « large explosion 1 » — https://freesound.org/s/482993/ | V-ktor |
+| rifle_1 | « An AK-47 being shot » — https://freesound.org/s/855841/ | serøutōnin--deprivəd |
+| rifle_2 | « An AK-47 being shot » — https://freesound.org/s/855842/ | serøutōnin--deprivəd |
+| rifle_3 | « An AK-47 being shot » — https://freesound.org/s/855843/ | serøutōnin--deprivəd |
+| cannon_1 | « Autocannon Three Shot Burst » — https://freesound.org/s/854186/ | qubodup |
+| cannon_2 | « GUNArtl_69thFieldArtilleryGun01 » — https://freesound.org/s/702245/ | InMotionAudio |
+| wind | « Strong Wind Blowing Through Trees » — https://freesound.org/s/646549/ | HECKFRICKER |
+| rain | « SuburbRain_OutdoorLoop » — https://freesound.org/s/238431/ | PhilllChabbb |
+| drone_fpv | « Tiny Hawk 2 short flight » — https://freesound.org/s/677833/ | Sadiquecat |
+| drone_camera | « Dji Mini 3 Idle, Takeoff, Hover, Landing Sound » — https://freesound.org/s/706891/ | DrinkingPeter |
+| drone_heavy | « UAS Drone Hover 01 » — https://freesound.org/s/387985/ | DCPoke |
+| drone_plane | « 75 Hz Flying Plane Sound Loop » — https://freesound.org/s/607776/ | TheRandomSoundByte2637 |
+| drone_scooter | « Scooter engine loop » — https://freesound.org/s/747916/ | Dmitry_mansurev64 |

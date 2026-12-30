@@ -1,19 +1,26 @@
 // Grenades larguées : chute balistique (gravité, traînée), impact au sol, sur un obstacle ou un véhicule.
 import * as THREE from 'three';
 import { WATER_Y } from './terrain.js';
+import { weather } from './weather.js';
 import { vogMesh, rkgMesh } from './drone.js';
 
 const G = 9.81;
 const DRAG = 0.004; // traînée quadratique (1/m) : grenade empennée, quasi balistique
+
+// un pas de chute : gravité, et traînée par rapport à l'air, donc dérive avec le vent (moyen : la prévision reste exacte)
+const _r = new THREE.Vector3();
+function fall(vel, h) {
+  _r.copy(vel).addScaledVector(weather.wind, -1);
+  vel.y -= G * h;
+  vel.addScaledVector(_r, -DRAG * _r.length() * h);
+}
 
 // point d'impact prévu (relief seul) pour un largage depuis p à la vitesse v ; renvoie { point, time } ou null.
 export function predictImpact(p, v, ground, out = new THREE.Vector3()) {
   const pos = p.clone(), vel = v.clone();
   const h = 0.02;
   for (let t = 0; t < 20; t += h) {
-    const sp = vel.length();
-    vel.y -= G * h;
-    vel.addScaledVector(vel, -DRAG * sp * h);
+    fall(vel, h);
     pos.addScaledVector(vel, h);
     const g = Math.max(ground(pos.x, pos.z), WATER_Y);
     if (pos.y <= g) {
@@ -43,7 +50,7 @@ export class Bombs {
     this.list = [];
   }
 
-  // renvoie les impacts : [{ pos, obstacle, water, weapon }]
+  // renvoie les impacts : [{ pos, obstacle, water, weapon, mesh }]
   update(dt, world, touches) {
     const out = [];
     this.list = this.list.filter((b) => {
@@ -51,15 +58,13 @@ export class Bombs {
       const n = Math.max(1, Math.ceil((b.vel.length() * dt) / 0.2));
       const h = dt / n;
       for (let i = 0; i < n; i++) {
-        const sp = b.vel.length();
-        b.vel.y -= G * h;
-        b.vel.addScaledVector(b.vel, -DRAG * sp * h);
+        fall(b.vel, h);
         b.pos.addScaledVector(b.vel, h);
         const obstacle = world.hit(b.pos.x, b.pos.y, b.pos.z, 0.06);
         const terrain = world.terrain(b.pos.x, b.pos.z);
         const water = terrain < WATER_Y && b.pos.y < WATER_Y;
         if (obstacle || water || b.pos.y <= world.surface(b.pos.x, b.pos.z) || touches(b.pos, 0.1) || b.t > 30) {
-          out.push({ pos: b.pos.clone(), obstacle, water, weapon: b.weapon });
+          out.push({ pos: b.pos.clone(), obstacle, water, weapon: b.weapon, mesh: b.mesh });
           this.scene.remove(b.mesh);
           return false;
         }

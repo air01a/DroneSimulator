@@ -1,7 +1,9 @@
 // Colonnes de fumée et feux sur les épaves et maisons en flammes.
 import * as THREE from 'three';
+import { weather } from './weather.js';
+import { sensorUniforms } from './sensors.js';
 
-const WIND = new THREE.Vector3(2.2, 0, 0.7); // m/s
+const WIND = weather.wind; // m/s, tenu à jour par la météo
 
 function smokeTexture() {
   const c = document.createElement('canvas');
@@ -87,7 +89,7 @@ function flameColor(u, k = 1) {
 const flameUniforms = { halfH: { value: 400 } };
 function flamePointsMaterial(tex) {
   return new THREE.ShaderMaterial({
-    uniforms: { map: { value: tex }, halfH: flameUniforms.halfH },
+    uniforms: { map: { value: tex }, halfH: flameUniforms.halfH, uHaze: sensorUniforms.uHaze },
     vertexShader: `
       attribute float size; attribute vec4 tint;
       varying vec4 vTint;
@@ -99,11 +101,12 @@ function flamePointsMaterial(tex) {
         gl_PointSize = size * projectionMatrix[1][1] * halfH / max(0.1, -mv.z);
       }`,
     fragmentShader: `
-      uniform sampler2D map;
+      uniform sampler2D map; uniform float uHaze;
       varying vec4 vTint;
       void main() {
         vec4 t = texture2D(map, vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y));
-        gl_FragColor = vec4(vTint.rgb, t.a * vTint.a);
+        float hz = uHaze / gl_FragCoord.w;
+        gl_FragColor = vec4(vTint.rgb, t.a * vTint.a * exp(-hz * hz));
       }`,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   });
@@ -509,6 +512,9 @@ export class Effects {
     this.onBlast?.(pos, k);
     this.bursts.push(new Burst(this.scene, pos, this.tex, this.flash, this.getHeight, water, k, shell));
   }
+
+  // action différée (munitions qui détonent l'une après l'autre)
+  later(t, fn) { this.timers.push({ t, fn }); }
 
   // incendie durable (véhicule détruit)
   addFire(spot) {

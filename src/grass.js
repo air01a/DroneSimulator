@@ -4,11 +4,12 @@
 import * as THREE from 'three';
 import { HEAT, patchSensor, setHeat } from './sensors.js';
 import { getHeight, groundWeightsAt, WATER_Y } from './terrain.js';
+import { weather } from './weather.js';
 import { hash2 } from './rng.js';
 
-const RADIUS = 42;      // rayon couvert autour de la caméra (m)
-const STEP = 0.58;      // pas de la grille de placement (m)
-const MAX = Math.ceil(Math.PI * (RADIUS / STEP) ** 2);
+// rayon couvert autour de la caméra et pas de la grille de placement (m), par niveau
+const LEVELS = [{ radius: 20, step: 0.75 }, { radius: 42, step: 0.58 }, { radius: 70, step: 0.58 }, { radius: 100, step: 0.58 }];
+const BUDGET = 1.5;     // ms par image consacrées à replacer l'herbe
 const TUFT_V = 0.56;    // part de la hauteur de l'atlas occupée par les touffes
 
 function tuftGeometry() {
@@ -28,21 +29,22 @@ function tuftGeometry() {
 
 export class Grass {
   constructor(scene, texture) {
-    this.uniforms = { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uRadius: { value: RADIUS }, uFade: { value: 1 } };
+    this.uniforms = { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uRadius: { value: 1 }, uFade: { value: 1 }, uSway: { value: 1 } };
     const mat = new THREE.MeshStandardMaterial({ map: texture, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1 });
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
           attribute float aTuft;
-          uniform float uTime; uniform vec3 uCam; uniform float uRadius; uniform float uFade;`)
+          uniform float uTime; uniform vec3 uCam; uniform float uRadius; uniform float uFade; uniform float uSway;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           {
             vec3 origin = (modelMatrix * instanceMatrix[3]).xyz;
             float d = distance(origin.xz, uCam.xz);
             transformed *= (1.0 - smoothstep(uRadius * 0.65, uRadius, d)) * uFade;
             float sway = sin(uTime * 1.6 + origin.x * 0.35 + origin.z * 0.21) + 0.4 * sin(uTime * 3.1 + origin.z * 0.9);
-            transformed.x += sway * 0.07 * position.y;
+            sway *= uSway;
+            transformed.x += (sway + max(0.0, uSway - 1.0) * 2.0) * 0.07 * position.y; // couchée par vent fort
             transformed.z += sway * 0.04 * position.y;
           }`)
         .replace('#include <uv_vertex>', `#include <uv_vertex>
@@ -55,24 +57,36 @@ export class Grass {
     setHeat(mat, HEAT.foliage * 1.3); // proche de la température du sol
     mat.customProgramCacheKey = () => 'grass-v1';
 
+    this.scene = scene; this.mat = mat;
+    this.center = new THREE.Vector2(1e9, 1e9);
+    this.w = new Float32Array(6);
+    this.setLevel(1);
+  }
+
+  setLevel(level) {
+    const { radius, step } = LEVELS[level];
+    this.radius = radius; this.step = step;
+    this.uniforms.uRadius.value = radius;
+    if (this.mesh) { this.scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.dispose(); }
+    const max = this.max = Math.ceil(Math.PI * (radius / step) ** 2 * 1.02);
     const geo = tuftGeometry();
-    this.tuft = new THREE.InstancedBufferAttribute(new Float32Array(MAX), 1);
+    this.tuft = new THREE.InstancedBufferAttribute(new Float32Array(max), 1);
     geo.setAttribute('aTuft', this.tuft);
-    this.mesh = new THREE.InstancedMesh(geo, mat, MAX);
-    this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+    this.mesh = new THREE.InstancedMesh(geo, this.mat, max);
+    this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.receiveShadow = true;
     this.mesh.userData.noAO = true;
-    scene.add(this.mesh);
-
-    this.center = new THREE.Vector2(1e9, 1e9);
-    this.w = new Float32Array(6);
-    this.col = new THREE.Color();
+    this.scene.add(this.mesh);
+    this.next = { m: new Float32Array(max * 16), tuft: new Float32Array(max), col: new Float32Array(max * 3) }; // herbe en préparation
+    this.job = null;
+    this.center.set(1e9, 1e9);
   }
 
   update(dt, camPos) {
-    this.uniforms.uTime.value += dt;
+    this.uniforms.uTime.value += dt * Math.sqrt(weather.wind.x / 2.2);
+    this.uniforms.uSway.value = Math.min(2.2, 0.4 + 0.6 * weather.wind.x / 2.2);
     this.uniforms.uCam.value.copy(camPos);
     // vue d'en haut, les plans croisés se voient : l'herbe s'efface entre 6 et 14 m d'altitude
     const agl = camPos.y - getHeight(camPos.x, camPos.z);
@@ -81,20 +95,33 @@ export class Grass {
     const high = agl > 14;
     this.mesh.visible = !high;
     if (high) return;
-    if (this.center.distanceTo(new THREE.Vector2(camPos.x, camPos.z)) < 4) return;
-    this.center.set(camPos.x, camPos.z);
-    this.rebuild();
+    const moved = Math.hypot(this.center.x - camPos.x, this.center.y - camPos.z);
+    if (!this.job && moved < 4) return;
+    if (!this.job || Math.hypot(this.job.x - camPos.x, this.job.z - camPos.z) > this.radius * 0.5) this.start(camPos.x, camPos.z);
+    this.work(moved > this.radius * 0.5 ? Infinity : BUDGET); // apparition ou saut de caméra : tout de suite
   }
 
+  start(x, z) {
+    this.job = { x, z, n: 0, j: Math.floor((z - this.radius) / this.step) };
+  }
+
+  // Le terrain a changé (cratère) : tout est replacé au même endroit, en quelques images.
+  // Sans herbe encore posée, update() s'en charge.
   rebuild() {
-    const { x: cx, y: cz } = this.center;
-    const m = this.mesh.instanceMatrix.array;
-    const tuft = this.tuft.array;
-    const w = this.w;
-    let n = 0;
+    if (this.job) this.start(this.job.x, this.job.z);
+    else if (this.center.x < 1e9) this.start(this.center.x, this.center.y);
+  }
+
+  // Replace l'herbe rangée par rangée, dans un tampon à part, sans dépasser `ms` par image ; affichée une fois complète
+  work(ms) {
+    const { x: cx, z: cz } = this.job, { radius: RADIUS, step: STEP, max: MAX } = this;
+    const { m, tuft, col } = this.next;
+    const w = this.w, t0 = performance.now();
+    let { n, j } = this.job;
     const i0 = Math.floor((cx - RADIUS) / STEP), i1 = Math.ceil((cx + RADIUS) / STEP);
-    const j0 = Math.floor((cz - RADIUS) / STEP), j1 = Math.ceil((cz + RADIUS) / STEP);
-    for (let j = j0; j <= j1 && n < MAX; j++) {
+    const j1 = Math.ceil((cz + RADIUS) / STEP);
+    for (; j <= j1 && n < MAX; j++) {
+      if (performance.now() - t0 > ms) { this.job.n = n; this.job.j = j; return; }
       for (let i = i0; i <= i1 && n < MAX; i++) {
         // position et tirages déterministes par case : l'herbe ne « saute » pas quand on bouge
         const h1 = hash2(i, j), h2 = hash2(i + 7919, j - 104729), h3 = hash2(j * 3 + 1, i * 5 - 2);
@@ -119,11 +146,15 @@ export class Grass {
         // touffe verte là où l'herbe verte domine, sinon herbe sèche
         tuft[n] = w[0] > w[1] && h2 > 0.45 ? 3 : Math.floor(h3 * 2.999);
         const b = 0.78 + h1 * 0.3;
-        this.col.setRGB(b, b * (0.97 + w[0] * 0.05), b * 0.92);
-        this.mesh.setColorAt(n, this.col);
+        col[n * 3] = b; col[n * 3 + 1] = b * (0.97 + w[0] * 0.05); col[n * 3 + 2] = b * 0.92;
         n++;
       }
     }
+    this.job = null;
+    this.center.set(cx, cz);
+    this.mesh.instanceMatrix.array.set(m.subarray(0, n * 16));
+    this.tuft.array.set(tuft.subarray(0, n));
+    this.mesh.instanceColor.array.set(col.subarray(0, n * 3));
     this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.mesh.instanceColor.needsUpdate = true;

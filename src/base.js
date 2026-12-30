@@ -123,7 +123,10 @@ export function buildBase(B, { frame, T, colliders, truck, bags, crates, objects
   const slab = (lx, lz, sx, sz) => {
     B.box(F, sx, 1.6, sz, lx, -1.0, lz, EARTH); // dessus 20 cm sous le sol : l'herbe du terrain mord sur les bords
     const [wx, wz] = toWorld(lx, lz);
-    colliders.box(wx, wz, rot, sx / 2, sz / 2, g - 2, g - 0.18);
+    // on peut s'y poser ; le volume qui arrête les drones venant de la fosse s'arrête 30 cm plus bas,
+    // plus que le pas de déplacement (25 cm), pour ne pas être touché avant le sol
+    colliders.platform(wx, wz, rot, sx / 2, sz / 2, g - 0.2);
+    colliders.box(wx, wz, rot, sx / 2, sz / 2, g - 2, g - 0.5);
   };
   const O = 2.3; // largeur des plateaux (jusqu'à P + 2,2 où le terrain reprend)
   slab(0, -(W + O / 2), 2 * (W + O), O);
@@ -184,8 +187,8 @@ export function buildBase(B, { frame, T, colliders, truck, bags, crates, objects
     colliders.box(wx, wz, rot, 4.4, 3.6, g + 0.8, g + 2.3);
   }
 
-  // --- Caisses de munitions : au fond de la fosse (côté est) et sous le filet
-  const crateList = [[2.05, -1.4, 1.57, 0, -depth], [2.05, -0.45, 1.6, 0, -depth], [2.05, -0.95, 1.54, 1, -depth],
+  // --- Caisses de munitions : au fond de la fosse (contre la paroi est, hors de la plateforme) et sous le filet
+  const crateList = [[2.4, -1.4, 1.57, 0, -depth], [2.4, -0.45, 1.6, 0, -depth], [2.4, -0.95, 1.54, 1, -depth],
     [-10.0, 2.4, 0.05, 0, 0.0], [-10.0, 2.9, -0.04, 0, 0.0], [-9.95, 2.65, 0.08, 1, 0.0], [-3.2, 7.2, 1.5, 0, 0.0]];
   for (const [lx, lz, ry, lvl, y0] of crateList) {
     place(crates, F, lx, y0 + lvl * CRATE_H, lz, 1, 1, 1, 0, ry, 0);
