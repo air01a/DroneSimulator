@@ -6,6 +6,7 @@ import { HEAT, patchSensor, setHeat } from './sensors.js';
 import { getHeight, groundWeightsAt, WATER_Y } from './terrain.js';
 import { weather } from './weather.js';
 import { hash2 } from './rng.js';
+import { BLADES_RADIUS, Blades } from './blades.js';
 
 // rayon couvert autour de la caméra et pas de la grille de placement (m), par niveau
 const LEVELS = [{ radius: 20, step: 0.75 }, { radius: 42, step: 0.58 }, { radius: 70, step: 0.58 }, { radius: 100, step: 0.58 }];
@@ -29,19 +30,20 @@ function tuftGeometry() {
 
 export class Grass {
   constructor(scene, texture) {
-    this.uniforms = { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uRadius: { value: 1 }, uFade: { value: 1 }, uSway: { value: 1 } };
+    this.uniforms = { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uRadius: { value: 1 }, uFade: { value: 1 }, uSway: { value: 1 }, uNear: { value: 0 } }; // uNear : distance (m) où les brins en volume remplacent les touffes plates
     const mat = new THREE.MeshStandardMaterial({ map: texture, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1 });
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
           attribute float aTuft;
-          uniform float uTime; uniform vec3 uCam; uniform float uRadius; uniform float uFade; uniform float uSway;`)
+          uniform float uTime; uniform vec3 uCam; uniform float uRadius; uniform float uFade; uniform float uSway; uniform float uNear;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           {
             vec3 origin = (modelMatrix * instanceMatrix[3]).xyz;
             float d = distance(origin.xz, uCam.xz);
             transformed *= (1.0 - smoothstep(uRadius * 0.65, uRadius, d)) * uFade;
+            if (uNear > 0.0) transformed *= smoothstep(uNear * 0.6, uNear * 0.85, distance(origin, uCam));
             float sway = sin(uTime * 1.6 + origin.x * 0.35 + origin.z * 0.21) + 0.4 * sin(uTime * 3.1 + origin.z * 0.9);
             sway *= uSway;
             transformed.x += (sway + max(0.0, uSway - 1.0) * 2.0) * 0.07 * position.y; // couchée par vent fort
@@ -55,7 +57,7 @@ export class Grass {
       patchSensor(mat, shader);
     };
     setHeat(mat, HEAT.foliage * 1.3); // proche de la température du sol
-    mat.customProgramCacheKey = () => 'grass-v1';
+    mat.customProgramCacheKey = () => 'grass-v2';
 
     this.scene = scene; this.mat = mat;
     this.center = new THREE.Vector2(1e9, 1e9);
@@ -84,6 +86,17 @@ export class Grass {
     this.center.set(1e9, 1e9);
   }
 
+  // brins en volume près de la caméra
+  setBlades(on) {
+    if (!!this.blades === !!on) return;
+    if (on) this.blades = new Blades(this.scene, LEVELS[3].step, this.uniforms);
+    else { this.blades.dispose(); this.blades = null; }
+    this.uniforms.uNear.value = on ? BLADES_RADIUS : 0;
+  }
+
+  // herbe à ne pas dessiner dans le reflet de l'eau
+  get meshes() { return this.blades ? [this.mesh, ...this.blades.meshes] : [this.mesh]; }
+
   update(dt, camPos) {
     this.uniforms.uTime.value += dt * Math.sqrt(weather.wind.x / 2.2);
     this.uniforms.uSway.value = Math.min(2.2, 0.4 + 0.6 * weather.wind.x / 2.2);
@@ -92,6 +105,7 @@ export class Grass {
     const agl = camPos.y - getHeight(camPos.x, camPos.z);
     const t = Math.min(1, Math.max(0, (agl - 6) / 8));
     this.uniforms.uFade.value = 1 - t * t * (3 - 2 * t);
+    this.blades?.update(camPos, agl);
     const high = agl > 14;
     this.mesh.visible = !high;
     if (high) return;
@@ -108,6 +122,7 @@ export class Grass {
   // Le terrain a changé (cratère) : tout est replacé au même endroit, en quelques images.
   // Sans herbe encore posée, update() s'en charge.
   rebuild() {
+    this.blades?.rebuild();
     if (this.job) this.start(this.job.x, this.job.z);
     else if (this.center.x < 1e9) this.start(this.center.x, this.center.y);
   }

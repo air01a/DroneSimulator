@@ -2,6 +2,9 @@
 // Tous les matériaux reçoivent le même complément de shader, piloté par des uniformes partagés : changer de
 // capteur ou passer à la nuit ne recompile rien. En thermique, la couleur est remplacée par la température.
 import * as THREE from 'three';
+import { AIR_FOG, AIR_PARS, AIR_VERTEX, AIR_VERTEX_PARS, airUniforms } from './atmosphere.js';
+import { shadowUniforms } from './softShadows.js';
+import { PUFF_LIGHT, PUFF_PARS, PUFF_VERTEX, PUFF_VERTEX_PARS, smokeUniforms } from './smokeLight.js';
 
 export const sensorUniforms = {
   uSensor: { value: 0 },   // 0 : caméra de jour, 1 : IR, 2 : thermique
@@ -92,7 +95,7 @@ const FOG = /* glsl */`
     float hz = uThermalFog * vFogDepth;
     gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.045), 1.0 - exp(-hz * hz));
   } else {
-    #include <fog_fragment>
+    ${AIR_FOG}
   }
   #endif`;
 
@@ -103,12 +106,17 @@ export function patchSensor(mat, shader) {
   if (!h) {
     const smoke = mat.isSpriteMaterial && mat.blending === THREE.NormalBlending;
     h = makeHeat(lit ? HEAT.ground : smoke ? -1 : mat.blending === THREE.AdditiveBlending ? 2.5 : 0);
+    if (smoke) h.spotT.value = Math.random(); // forme des volutes (smokeLight.js)
     HANDLES.set(mat, h);
   }
-  Object.assign(shader.uniforms, sensorUniforms, { uHeat: h.base, uSpot: h.spot, uSpotT: h.spotT });
+  Object.assign(shader.uniforms, sensorUniforms, airUniforms, shadowUniforms, mat.isSpriteMaterial ? smokeUniforms : null, { uHeat: h.base, uSpot: h.spot, uSpotT: h.spotT });
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <fog_pars_vertex>', AIR_VERTEX_PARS + (mat.isSpriteMaterial ? PUFF_VERTEX_PARS : ''))
+    .replace('#include <fog_vertex>', AIR_VERTEX + (mat.isSpriteMaterial ? PUFF_VERTEX : ''));
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', PARS)
-    .replace('#include <opaque_fragment>', lit ? LIT : UNLIT)
+    .replace('#include <fog_pars_fragment>', AIR_PARS + (mat.isSpriteMaterial ? PUFF_PARS : ''))
+    .replace('#include <opaque_fragment>', lit ? LIT : UNLIT + (mat.isSpriteMaterial ? PUFF_LIGHT : ''))
     .replace('#include <fog_fragment>', FOG);
 }
 

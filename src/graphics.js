@@ -13,13 +13,20 @@ export const OPTIONS = {
   grass: { name: 'Herbe', choices: [[0, '20 m'], [1, '42 m'], [2, '70 m'], [3, '100 m']] },
   water: { name: 'Eau', choices: [[0, 'unie'], [1, 'vagues'], [2, 'vagues fines'], [3, 'reflets']] },
   bloom: { name: 'Halo', choices: [[0, 'non'], [1, 'oui']] },
+  air: { name: 'Atmosphère', choices: [[0, 'simple'], [1, 'brume et rayons']] },
+  soft: { name: 'Ombres douces', choices: [[0, 'non'], [1, 'oui']] },
+  clouds: { name: 'Ombres de nuages', choices: [[0, 'non'], [1, 'oui']] },
+  blades: { name: 'Herbe proche', choices: [[0, 'plate'], [1, 'en volume']] },
+  smoke: { name: 'Fumée', choices: [[0, 'simple'], [1, 'éclairée']] },
+  ss: { name: 'Suréchantillonnage', choices: [[1, 'non'], [1.25, '125 %'], [1.5, '150 %']] }, // au-delà de l'écran, baisse tout seul si besoin
 };
 
+const PLAIN = { air: 0, soft: 0, clouds: 0, blades: 0, smoke: 0, ss: 1 }; // effets réservés au niveau Ultra
 export const PRESETS = {
-  low: { scale: 0.75, msaa: 0, shadows: 0, ao: 0, detail: 0, grass: 0, water: 0, bloom: 0 },
-  medium: { scale: 1, msaa: 2, shadows: 1, ao: 0, detail: 1, grass: 1, water: 1, bloom: 0 },
-  high: { scale: 1.5, msaa: 4, shadows: 2, ao: 1, detail: 2, grass: 2, water: 2, bloom: 1 },
-  ultra: { scale: 2, msaa: 4, shadows: 3, ao: 2, detail: 2, grass: 3, water: 3, bloom: 1 },
+  low: { scale: 0.75, msaa: 0, shadows: 0, ao: 0, detail: 0, grass: 0, water: 0, bloom: 0, ...PLAIN },
+  medium: { scale: 1, msaa: 2, shadows: 1, ao: 0, detail: 1, grass: 1, water: 1, bloom: 0, ...PLAIN },
+  high: { scale: 1.5, msaa: 4, shadows: 2, ao: 1, detail: 2, grass: 2, water: 2, bloom: 1, ...PLAIN },
+  ultra: { scale: 2, msaa: 4, shadows: 3, ao: 2, detail: 2, grass: 3, water: 3, bloom: 1, air: 1, soft: 1, clouds: 1, blades: 1, smoke: 1, ss: 1.5 },
 };
 
 // niveau de départ d'après le nom de la carte annoncé par le navigateur (parfois vague ou masqué)
@@ -68,10 +75,17 @@ export function cycle(s, guess, key) {
   return withOption(s, guess, key, choices[(i + 1) % choices.length][0]);
 }
 
+// Finesse de l'image : pixels calculés par pixel CSS. k : baisse automatique du suréchantillonnage (AutoScale), qui ne descend
+// jamais sous la résolution normale ; plafond de 2, sauf si l'écran est déjà plus fin.
+export function pixelRatio(o, screen, k = 1) {
+  const base = Math.min(screen, o.scale);
+  return Math.min(base * Math.max(1, o.ss * k), Math.max(2, base));
+}
+
 // Résolution automatique : baisse par paliers sous 45 i/s, remonte quand il y a de la marge.
-const SLOW = 45, SMOOTH = 57, MIN = 0.6, STEP = 0.85;
+const STEP = 0.85;
 export class AutoScale {
-  constructor() { this.reset(); }
+  constructor({ slow = 45, smooth = 57, min = 0.6 } = {}) { Object.assign(this, { slow, smooth, min }); this.reset(); }
 
   reset() {
     this.scale = 1;
@@ -93,9 +107,9 @@ export class AutoScale {
     const fps = this.n / this.t, old = this.scale;
     this.t = this.n = 0;
     if (this.hold > 0) { this.hold--; return false; }
-    if (fps >= SLOW) {
+    if (fps >= this.slow) {
       this.before = null; this.useless = 0;
-      this.good = fps >= SMOOTH ? this.good + 1 : 0;
+      this.good = fps >= this.smooth ? this.good + 1 : 0;
       if (this.good >= 5 && this.scale < this.max) {
         this.scale = Math.min(this.max, this.scale / STEP);
         if (this.scale > 0.98) this.scale = 1;
@@ -105,7 +119,7 @@ export class AutoScale {
       return this.scale !== old;
     }
     this.good = 0;
-    if (this.scale <= MIN) return false;
+    if (this.scale <= this.min) return false;
     // deux baisses sans gain : c'est le processeur qui limite, autant garder une image nette
     if (this.before && fps < this.before.fps * 1.05) this.useless++; else this.useless = 0;
     if (this.useless >= 2) {
@@ -115,7 +129,7 @@ export class AutoScale {
     if (!this.useless) this.first = this.scale;
     this.before = { fps };
     this.scale *= STEP;
-    if (this.scale < MIN + 0.05) this.scale = MIN;
+    if (this.scale < this.min + 0.05) this.scale = this.min;
     if (this.raised) { this.max = this.scale; this.raised = false; }
     return true;
   }

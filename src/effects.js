@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { weather } from './weather.js';
 import { sensorUniforms } from './sensors.js';
+import { SmokeShadow } from './smokeLight.js';
 
 const WIND = weather.wind; // m/s, tenu à jour par la météo
 
@@ -498,6 +499,7 @@ export class Effects {
     this.scene = scene;
     this.getHeight = getHeight;
     this.columns = spots.map((s) => new SmokeColumn(scene, s, smoke, fire));
+    this.smokeShadow = new SmokeShadow(scene);
     this.bursts = [];
     // lumière du flash : ajoutée une fois pour toutes (en ajouter une en cours de jeu recompilerait les shaders)
     this.flash = new THREE.PointLight(0xff9a50, 0, 80, 2);
@@ -620,6 +622,7 @@ export class Effects {
     // incendies de véhicules ; les lumières vont aux plus proches de la caméra
     for (const f of this.vfires) { f.light = null; f.update(dt, this.time); }
     for (const c of this.columns) c.light = null;
+    this.smokeShadow.update([...this.vfires.map((f) => f.smoke), ...this.columns]);
     const lit = night ? [...this.vfires, ...this.columns.filter((c) => c.fires.length)] : [...this.vfires];
     if (!lit.length) for (const l of this.fireLights) l.intensity = 0;
     if (camPos && lit.length) {

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PRESETS, OPTIONS, MODES, guessPreset, parseSettings, resolve, cycle, AutoScale } from '../src/graphics.js';
+import { PRESETS, OPTIONS, MODES, guessPreset, parseSettings, resolve, cycle, pixelRatio, AutoScale } from '../src/graphics.js';
 
 test('chaque niveau donne une valeur permise à chaque option', () => {
   for (const [k, p] of Object.entries(PRESETS)) {
@@ -84,4 +84,31 @@ test('une longue pause (onglet caché) ne compte pas', () => {
 test('chaque mode a un bouton dans le menu', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.deepEqual([...html.matchAll(/data-gfx="(\w+)"/g)].map((m) => m[1]), Object.keys(MODES).filter((k) => k !== 'custom'));
+});
+
+test('effets d\'Ultra : absents des autres niveaux et des anciens réglages personnalisés', () => {
+  const old = parseSettings('{"mode":"custom","options":{"scale":2,"msaa":4,"shadows":3,"ao":2,"detail":2,"grass":3,"water":3,"bloom":1}}');
+  for (const o of [PRESETS.low, PRESETS.medium, PRESETS.high, old.options]) {
+    assert.deepEqual([o.air, o.soft, o.clouds, o.blades, o.smoke, o.ss], [0, 0, 0, 0, 0, 1]);
+  }
+  assert.deepEqual([PRESETS.ultra.air, PRESETS.ultra.soft, PRESETS.ultra.clouds, PRESETS.ultra.blades, PRESETS.ultra.smoke, PRESETS.ultra.ss], [1, 1, 1, 1, 1, 1.5]);
+});
+
+test('finesse de l\'image : suréchantillonnée en Ultra seulement, plafonnée, jamais sous la normale', () => {
+  for (const screen of [1, 1.25, 2, 3]) {
+    for (const k of ['low', 'medium', 'high']) assert.equal(pixelRatio(PRESETS[k], screen), Math.min(screen, PRESETS[k].scale));
+  }
+  assert.equal(pixelRatio(PRESETS.ultra, 1), 1.5);
+  assert.equal(pixelRatio(PRESETS.ultra, 1.5), 2);
+  assert.equal(pixelRatio(PRESETS.ultra, 2), 2);
+  assert.equal(pixelRatio(PRESETS.ultra, 1, 1 / 1.5), 1);
+  assert.equal(pixelRatio(PRESETS.ultra, 1, 0.1), 1);
+});
+
+test('suréchantillonnage : baisse sous 55 i/s, pas à 60', () => {
+  const at = (fps) => { const a = new AutoScale({ slow: 55, min: 1 / 1.5 }); run(a, 30, () => fps); return a; };
+  assert.equal(at(60).scale, 1);
+  const a = new AutoScale({ slow: 55, min: 1 / 1.5 });
+  run(a, 60, (s) => 28 / (s * s));
+  assert.equal(a.scale, 1 / 1.5);
 });

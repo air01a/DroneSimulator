@@ -10,6 +10,9 @@ python3 tools/serve.py
 puis ouvrir http://localhost:8000. Ce serveur désactive le cache du navigateur, donc chaque modification
 est prise en compte au rechargement (`python3 -m http.server` marche aussi, mais garde l'ancienne version en cache).
 
+Sur un PC hybride Intel + NVIDIA, `tools/play.sh` lance le serveur et ouvre le jeu dans Brave sur le GPU NVIDIA
+(fermer Brave avant).
+
 ## Commandes
 
 Commandes par défaut ; toutes les touches, les boutons et les axes de la manette, la sensibilité et l'inversion se changent dans le menu (**Commandes…**).
@@ -63,6 +66,8 @@ Il règle la **météo**, mémorisée : elle change l'image et le jeu.
 Il règle les **graphismes**, mémorisés et modifiables en pleine partie :
 - **Auto** (par défaut) : niveau choisi d'après la carte graphique ; sous 45 images/s, la résolution baisse (jusqu'à 60 %), puis remonte dès que possible ;
 - **Bas** (puce intégrée), **Moyen** (puce intégrée récente), **Élevé** (carte graphique), **Ultra** (carte puissante) ;
+- **effets réservés à Ultra**, réglables un à un dans **Détails…** : brume basse et rayons de soleil, ombres plus floues loin de l'objet, ombres de
+  nuages, herbe en volume à moins de 20 m, fumée éclairée qui projette une ombre, image calculée à 150 % puis réduite. Sous 55 images/s, ce suréchantillonnage baisse tout seul, sans passer sous la résolution normale ;
 - **Détails…** : résolution, anticrénelage, portée des ombres, ombres de contact, décor, herbe, eau et halo, réglables un par un.
 
 Le niveau ne change ni la vue des ennemis, ni les obstacles, ni les arbres présents. Mesures sur Iris Xe en 1920×1080, à la base / à 40 m de haut :
@@ -304,6 +309,9 @@ La radiocommande bipe quand le signal devient critique. Les sons sont des enregi
 - `src/night.js` : jour / nuit, capteurs par drone et règles de portée (tests : `node --test tests/*.test.mjs`)
 - `src/sensors.js` : rendu des capteurs (complément de shader commun à tous les matériaux) et température des objets
 - `src/graphics.js` : niveaux graphiques, choix selon la carte, mémorisation, résolution automatique (testés)
+- `src/atmosphereRules.js` : force des effets d'Ultra selon la météo et l'heure (testés) ; `src/atmosphere.js` : brume, teinte vers le soleil, nuages
+- `src/blades.js` : herbe proche en volume ; `src/smokeLight.js` : lumière, volutes et ombre de la fumée
+- `src/softShadows.js` : flou variable des ombres ; `src/sunRays.js` : rayons de soleil
 - `src/sunShadows.js` : ombres du soleil, proches et lointaines ; `src/water.js` : vagues et reflets
 - `src/lod.js` : modèles simplifiés avec la distance
 - `src/difficulty.js` : niveaux de difficulté des tirs ennemis

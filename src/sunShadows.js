@@ -1,14 +1,17 @@
 // Ombres du soleil : une carte précise autour du drone et, aux niveaux élevés, une seconde carte plus large pour le lointain.
 // Three.js additionne les lumières : le second « soleil » est donc noir, seule sa carte d'ombre sert (voir le shader ci-dessous).
 import * as THREE from 'three';
+import { CLOUD_LIGHT, CLOUD_PARS, airUniforms } from './atmosphere.js';
+import { SOFT_PARS, shadowUniforms } from './softShadows.js';
 
 const TWO = /* glsl */`
     #if UNROLLED_LOOP_INDEX == 0
+      ${CLOUD_LIGHT}
       if (directLight.visible && receiveShadow) {
         vec3 sunC = abs(vDirectionalShadowCoord[0].xyz * 2.0 - 1.0);
         float sunFar = smoothstep(0.82, 0.98, max(sunC.x, sunC.y)); // fondu au bord de la carte précise
         float sunLit = 1.0;
-        if (sunFar < 1.0) sunLit = getShadow(directionalShadowMap[0], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity,
+        if (sunFar < 1.0) sunLit = uSoft > 0.5 ? softShadow(directionalShadowMap[0], vDirectionalShadowCoord[0].xyz, directionalLightShadow.shadowBias, nonPerturbedNormal) : getShadow(directionalShadowMap[0], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity,
           directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[0]);
         float sunLit2 = 1.0;
         #if NUM_DIR_LIGHT_SHADOWS > 1
@@ -29,6 +32,7 @@ const TWO = /* glsl */`
   const out = src.replace(/directLight\.color \*= [^;]*directionalShadowMap\[ i \][^;]*;/, TWO);
   if (out === src) console.warn('Ombres lointaines indisponibles : shader de Three.js inattendu');
   THREE.ShaderChunk.lights_fragment_begin = out;
+  THREE.ShaderChunk.shadowmap_pars_fragment += CLOUD_PARS + SOFT_PARS;
 }
 
 // rayon (m) et taille (pixels) des cartes proche et lointaine, par niveau
@@ -58,14 +62,17 @@ export class SunShadows {
   // scintillent quand le drone avance
   setDir(dir) {
     this.dir.copy(dir);
+    airUniforms.uSunW.value.copy(dir);
     this.right.set(0, 1, 0).cross(dir).normalize();
     this.up.copy(dir).cross(this.right);
+    shadowUniforms.uSunRight.value.copy(this.right); shadowUniforms.uSunUp.value.copy(this.up);
     this.center.set(1e9, 0, 0);
   }
 
   setLevel(i) {
     const c = this.cfg = LEVELS[i];
     this.setup(this.sun, c.near, c.size, 400, 900);
+    shadowUniforms.uSunMap.value.set(2 * c.near, 900 - 1, 1 / c.size);
     this.far.visible = !!c.far;
     if (c.far) this.setup(this.far, c.far, c.farSize, 1200, 2600);
     this.center.set(1e9, 0, 0);

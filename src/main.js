@@ -5,7 +5,7 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { buildTerrain, getHeight, toUV, deformCrater, frontZ, trenchLines, WATER_Y } from './terrain.js';
+import { buildTerrain, getHeight, heights, HALF, toUV, deformCrater, frontZ, trenchLines, WATER_Y } from './terrain.js';
 import { map, setMap, setPlace, takePending } from './maps.js';
 import { buildProps } from './props.js';
 import { Effects } from './effects.js';
@@ -17,8 +17,12 @@ import { loadGroundTextures, loadPropTextures, loadSky } from './assets.js';
 import { groundUniforms, makeGroundMaterial } from './groundMaterial.js';
 import { SunShadows } from './sunShadows.js';
 import { WaterFx } from './water.js';
+import { TINT, airUniforms, driftClouds, setAir } from './atmosphere.js';
+import { shadowUniforms } from './softShadows.js';
+import { SunRays } from './sunRays.js';
+import { bindGround, setSmokeLight, smokeUniforms } from './smokeLight.js';
 import { MeshLods } from './lod.js';
-import { MODES, OPTIONS, AutoScale, cycle, guessPreset, loadSettings, resolve, saveSettings, withOption } from './graphics.js';
+import { MODES, OPTIONS, AutoScale, cycle, guessPreset, loadSettings, pixelRatio, resolve, saveSettings, withOption } from './graphics.js';
 import { loadFoliageTextures } from './trees.js';
 import { Grass } from './grass.js';
 import { loadModels } from './models.js';
@@ -57,9 +61,10 @@ import { ROAD_HALF, WALK, WAY_HALF, onPlaza, roadGap, wayNear } from './townPlan
 // Occlusion ambiante : on exclut aussi les sprites (fumée) et le ciel du calcul
 // calculée en demi-résolution pour diviser son coût (sauf réglage « précises »)
 class AOPass extends GTAOPass {
+  // over : suréchantillonnage de l'image, inutile à ces ombres diffuses
   setSize(w, h) {
     this.fullSize = [w, h];
-    const k = this.precise ? 1 : 0.5;
+    const k = (this.precise ? 1 : 0.5) / (this.over ?? 1);
     super.setSize(Math.round(w * k), Math.round(h * k));
   }
   setPrecise(on) {
@@ -83,6 +88,7 @@ const AMBIENCE = {
   day: { sun: 6.4, sunColor: 0xffecd0, env: 0.46, sky: [1, 1, 1], smoke: 1 },
   night: { sun: 0.22, sunColor: 0x9db8ff, env: 0.06, sky: [0.036, 0.048, 0.08], smoke: 0.08 }, // peu de lune, couvert
 };
+const RAYS = 0.35;       // clarté des rayons de soleil
 const IR_GAIN = 7;       // amplification de la caméra de nuit
 const CHASE_GAIN = 3;    // vue poursuite la nuit : éclaircie, pour garder un décor lisible
 
@@ -91,7 +97,7 @@ const CHASE_GAIN = 3;    // vue poursuite la nuit : éclaircie, pour garder un d
 function makeSky(tex, fogColor) {
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { tSky: { value: tex }, fogColor: { value: fogColor }, intensity: { value: new THREE.Vector3(1, 1, 1) }, haze: { value: 0.09 }, uSensor: sensorUniforms.uSensor },
+    uniforms: { tSky: { value: tex }, fogColor: { value: fogColor }, intensity: { value: new THREE.Vector3(1, 1, 1) }, haze: { value: 0.09 }, uSensor: sensorUniforms.uSensor, uAir: airUniforms.uAir, uSunW: airUniforms.uSunW, uSunTint: airUniforms.uSunTint },
     vertexShader: /* glsl */`
       varying vec3 vDir;
       void main() {
@@ -99,13 +105,14 @@ function makeSky(tex, fogColor) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */`
-      uniform sampler2D tSky; uniform vec3 fogColor; uniform vec3 intensity; uniform float uSensor, haze;
+      uniform sampler2D tSky; uniform vec3 fogColor; uniform vec3 intensity; uniform float uSensor, haze, uAir; uniform vec3 uSunW, uSunTint;
+      ${TINT}
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
         vec2 uv = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5);
         vec3 sky = texture2D(tSky, uv).rgb * intensity;
-        gl_FragColor = vec4(mix(fogColor, sky, smoothstep(0.0, haze, d.y)), 1.0);
+        gl_FragColor = vec4(mix(uAir > 0.5 ? airTint(fogColor, d) : fogColor, sky, smoothstep(0.0, haze, d.y)), 1.0);
         if (uSensor > 1.5) gl_FragColor.rgb = vec3(mix(0.045, 0.008, smoothstep(0.0, 0.5, d.y))); // thermique : ciel froid
       }`,
   });
@@ -188,6 +195,7 @@ async function init() {
   const gpuName = gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER), gpuGuess = guessPreset(gpuName);
   let gfx = loadSettings();
   const autoScale = new AutoScale();
+  const fineScale = new AutoScale({ slow: 55, min: 1 / 1.5 }); // suréchantillonnage : réduit en premier, dans tous les modes
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -232,6 +240,7 @@ async function init() {
   scene.add(sky);
 
   let grass = null;
+  let air = null; // force des effets d'atmosphère (atmosphereRules.js)
   // lumières, ciel et brouillard selon l'heure et la météo
   // bourg : lumière renvoyée par le dallage et les murs clairs, sinon les façades à l'ombre sont noires
   const bounce = map.peaceful ? new THREE.HemisphereLight(0xb4bccb, 0xd8c6a6, 0) : null;
@@ -260,6 +269,9 @@ async function init() {
     sensorUniforms.uHaze.value = w.fog > 0.0015 ? w.fog * 0.45 : 0;
     sensorUniforms.uThermalFog.value = Math.max(0.0007, w.fog * 0.3);
     groundUniforms.uWet.value = w.rain;
+    setSmokeLight(resolve(gfx, gpuGuess).smoke, night.on ? 0 : w.sun);
+    air = setAir(resolve(gfx, gpuGuess), w.key, night.on);
+    shadowUniforms.uSunSize.value = air.sunSize;
     grass?.mat.color.setScalar(1 - 0.35 * w.rain);
   }
   applyAmbience();
@@ -272,6 +284,7 @@ async function init() {
   await status(map.peaceful ? 'Construction du bourg…' : 'Génération du champ de bataille…');
   const t0 = performance.now();
   buildTerrain(scene, makeGroundMaterial(ground));
+  bindGround(heights, HALF);
   const { burning, marks, forest, colliders, staticMesh, houseMeshes, lods } = buildProps(scene, propTex, foliage, models);
   console.log(`Monde généré en ${Math.round(performance.now() - t0)} ms`);
 
@@ -312,7 +325,7 @@ async function init() {
     fire: (x, z, k) => {
       const g = getHeight(x, z), water = g < WATER_Y;
       effects.explode(new THREE.Vector3(x, water ? WATER_Y : g + 0.5, z), water, k, true);
-      if (!water && craters++ < 80) deformCrater(x, z, 1.4 + k * 0.7, 0.25 * k); // le terrain ne se laboure pas sans fin
+      if (!water && craters++ < 80) { deformCrater(x, z, 1.4 + k * 0.7, 0.25 * k); smokeUniforms.tGround.value.needsUpdate = true; } // le terrain ne se laboure pas sans fin
     },
   });
   const world = {
@@ -551,6 +564,7 @@ async function init() {
         const k = (1 - Math.max(0, pos.y - g) / 3) * w.crater; // plus faible si la charge explose en l'air
         deformCrater(pos.x, pos.z, (1.2 + 0.4 * k) * Math.max(0.5, w.crater), 0.5 * k);
         grass.rebuild();
+        smokeUniforms.tGround.value.needsUpdate = true;
       }
     }
     const hits = objs.destroyed.map((n) => `${n} ${agree(n, 'détruit')}`).concat(res.vehicles.map((t) => `${NAMES[t]} détruit`));
@@ -661,7 +675,8 @@ async function init() {
     meshLods.update(dt, camera.position);
     sunShadows.update(dt, center);
     sky.position.copy(camera.position);
-    water.update(dt, renderer, camera, [grass.mesh]);
+    driftClouds(dt, weather.wind);
+    water.update(dt, renderer, camera, grass.meshes);
   }
 
   // ---- Post-traitement
@@ -671,6 +686,10 @@ async function init() {
   const gtao = new AOPass(scene, camera, innerWidth, innerHeight);
   gtao.blendIntensity = 0.9;
   composer.addPass(gtao);
+  // profondeur de la scène, pour les rayons : seulement quand ils servent (niveau Ultra)
+  const sceneDepth = new THREE.DepthTexture(innerWidth, innerHeight, THREE.UnsignedIntType);
+  const sunRays = new SunRays(camera, sceneDepth, sunShadows);
+  composer.addPass(sunRays);
   // halo des feux, explosions et tirs, calculé avant la tonalité : seules les sources plus claires que le ciel débordent
   const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.35, 0.5, 1.6);
   // un pixel invalide (NaN) ou infini ne doit pas passer dans le flou du halo : il y deviendrait un grand carré noir
@@ -685,7 +704,9 @@ async function init() {
   const opt = () => resolve(gfx, gpuGuess);
   let applied = {};
   function applyResolution() {
-    const r = Math.min(devicePixelRatio, opt().scale) * (gfx.mode === 'auto' ? autoScale.scale : 1);
+    const fine = pixelRatio(opt(), devicePixelRatio, fineScale.scale);
+    const r = fine * (gfx.mode === 'auto' ? autoScale.scale : 1);
+    gtao.over = fine / Math.min(devicePixelRatio, opt().scale);
     renderer.setPixelRatio(r);
     renderer.setSize(innerWidth, innerHeight);
     composer.setPixelRatio(r);
@@ -695,18 +716,27 @@ async function init() {
     const o = opt(), changed = (k) => applied[k] !== o[k];
     // anticrénelage : seulement sur l'image où la scène est dessinée (voir renderFrame)
     if (changed('msaa')) { composer.renderTarget2.dispose(); composer.renderTarget2.samples = o.msaa; }
+    if (changed('air')) {
+      composer.renderTarget2.dispose();
+      composer.renderTarget2.depthTexture = o.air ? sceneDepth : null;
+    }
+    shadowUniforms.uSoft.value = o.soft;
     if (changed('shadows')) sunShadows.setLevel(o.shadows);
     if (changed('ao')) gtao.setPrecise(o.ao === 2);
     if (changed('detail')) { forest.setDetail(o.detail); [...lods, meshLods, rain].forEach((l) => l.setDetail(o.detail)); groundUniforms.uSimple.value = o.detail ? 0 : 1; }
     if (changed('grass')) grass.setLevel(o.grass);
+    grass.setBlades(o.blades);
     if (changed('water')) water.setLevel(o.water);
     applied = { ...o };
-    autoScale.reset();
+    autoScale.reset(); fineScale.reset();
     applyResolution();
+    applyAmbience();
     applySensor();
   }
   function setGraphics(s) { gfx = s; saveSettings(s); applyGraphics(); showGraphics(); }
   function renderFrame(dt) {
+    sunRays.strength = air.rays * RAYS;
+    sunRays.enabled = !!opt().air && air.rays > 0 && sensorUniforms.uSensor.value < 1.5;
     composer.readBuffer = composer.renderTarget2; composer.writeBuffer = composer.renderTarget1;
     composer.render(dt);
   }
@@ -1255,7 +1285,10 @@ async function init() {
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
     const real = Math.min(clock.getDelta(), 1), dt = Math.min(real, 0.05);
-    if (gfx.mode === 'auto' && autoScale.update(real)) applyResolution();
+    // d'abord le suréchantillonnage, puis, en mode Auto seulement, la résolution elle-même
+    const spare = opt().ss * fineScale.scale > 1.01;
+    if (opt().ss > 1 && fineScale.update(real)) applyResolution();
+    if (gfx.mode === 'auto' && !spare && autoScale.update(real)) applyResolution();
     const inp = input.read();
     const { act } = inp;
     if (act.replay || (replay.on && (act.respawn || act.fire || act.menu))) { toggleReplay(); act.respawn = act.fire = act.menu = false; }
