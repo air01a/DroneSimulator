@@ -1,8 +1,8 @@
 // Règles de la mission « Cible en ville ». Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PEOPLE, FEAR, PENALTY, ZOOM, apparent, cast, describePerson, fearAfter, fovAt, hearing, readable, score } from '../src/manhunt.js';
-import { mulberry32 } from '../src/rng.js';
+import { PEOPLE, FEAR, PENALTY, ZOOM, apparent, cast, describePerson, fearAfter, fovAt, hearing, readable, score } from '../src/missions/manhunt.js';
+import { mulberry32 } from '../src/core/rng.js';
 
 test('distribution : la cible est unique, ses sosies présents, les doublons teintés', () => {
   for (let s = 0; s < 300; s++) {

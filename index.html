@@ -25,6 +25,8 @@
     <div id="drop-mark"><span></span></div>
     <div id="drop-info"></div>
   </div>
+  <!-- Lunette du drone tireur -->
+  <div id="scope" class="hidden"><canvas></canvas><p></p></div>
   <!-- Aide à l'interception : cible encadrée, point de rencontre -->
   <div id="intercept" class="hidden"><div id="ic-box"><span></span></div><div id="ic-lead"></div><div id="ic-info"></div></div>
   <!-- Reconnaissance automatique (cadres rouges), vue de la base, grande carte -->
@@ -36,7 +38,7 @@
   <div id="dossier" class="hidden"></div>
   <div id="bigmap" class="hidden"><canvas></canvas><p></p></div>
   <!-- Choix du drone, à la base -->
-  <div id="hangar" class="hidden"><div class="h-title">CHOIX DU DRONE <span>touches 1 à 7</span></div><div class="h-list"></div></div>
+  <div id="hangar" class="hidden"><div class="h-title">CHOIX DU DRONE <span>touches 1 à 8</span></div><div class="h-list"></div></div>
   <div id="report" class="hidden"></div>
   <div id="replay" class="hidden"><b>REPLAY</b><span></span></div>
 
@@ -53,6 +55,7 @@
       <div><span class="lbl">GAZ</span><span id="h-thr">0 %</span></div>
       <div><span class="lbl">ÉTAT</span><span id="h-hp">■■■</span></div>
       <div><span class="lbl">BATT.</span><span id="h-bat">100 %</span> <span id="h-batbar" class="bars"></span></div>
+      <div class="hidden"><span class="lbl">VTOL</span><span id="h-post"></span></div>
       <div><span class="lbl">POS</span><span id="h-pos">0</span></div>
       <div><span class="lbl">LIAIS.</span><span id="h-lq">100 %</span> <span id="h-lqbar" class="bars"></span></div>
       <div><span class="lbl">BASE</span><span id="h-home">—</span></div>
@@ -82,6 +85,7 @@
       <p>Secteur Est — équipe de drones FPV</p>
       <div id="menu">
         <div id="terrain"><span>Terrain</span><button data-map="valley">Vallée</button><button data-map="forest">Forêt</button><button data-map="steppe">Steppe</button><button data-map="city">Ville</button><span class="snd">Moment</span><button data-time="day">Jour</button><button data-time="night">Nuit</button></div>
+        <div id="region"><span>Région</span><button data-region="west" title="Campagne et villages d'Europe">Occident</button><button data-region="mideast" title="Mêmes missions, dans un décor de sable, de palmiers et de maisons à toit plat">Moyen-Orient</button></div>
         <div id="weather"><span>Météo <em id="weather-hint"></em></span><button data-weather="clear">Beau</button><button data-weather="overcast">Couvert</button><button data-weather="rain">Pluie</button><button data-weather="fog">Brouillard</button><button data-weather="wind">Vent fort</button><button data-weather="random">Au hasard</button></div>
         <div id="difficulty"><span>Difficulté</span><button data-level="easy" title="Tirs ennemis moins précis, plus de drones, batteries plus longues">Facile</button><button data-level="normal">Normal</button><button data-level="hard" title="Tirs ennemis précis, moins de drones, batteries plus courtes">Difficile</button><span class="snd">Son</span><button data-sound="off">Coupé</button><button data-sound="low">Faible</button><button data-sound="normal">Normal</button><button id="open-controls">Commandes…</button></div>
         <div id="graphics"><span>Graphismes <em id="gfx-gpu"></em></span><button data-gfx="auto">Auto</button><button data-gfx="low">Bas</button><button data-gfx="medium">Moyen</button><button data-gfx="high">Élevé</button><button data-gfx="ultra">Ultra</button><button id="gfx-more">Détails…</button></div>
@@ -100,7 +104,7 @@
       <p class="credits">Modèles 3D (CC BY 4.0, Sketchfab) : drone FPV — Kvasovich ; sacs de sable — Evan ;
         hérisson tchèque — Kane Griffiths ; caisse de munitions — Geoffroy.Sainte.Catherine ;
         soldat — abdlilah ben ; T-72B3 — Muhamad Mirza Arrafi ; BTR-80 et Oural-4320 — Brout ; épave de T-72B — lil_bentley ;
-        maisons — taras.yaremenco, Nkz, Vitalii.Sandula, Вячеслав, Yo.Ri, Blacker ;
+        maisons — taras.yaremenco, Nkz, Vitalii.Sandula, Вячеслав, Yo.Ri, Blacker ; maisons du Moyen-Orient — spicybamer, 123a9el, Anatoli Sechenikov Vasiliev, Gunnar Correa ;
         Mavic 3 — maks_modeller ; hexacoptère — Bharat Nagar ; aile volante et VTOL — Hakiem ; radar P-18 — xFORTUNAx ; obusier D-30 — renat3846 ; habitants — 00amza ; voitures — spacelynxcanfly ; bâtiments du bourg — EddyNL.
         Textures et ciel : Poly Haven (CC0).</p>
     </div>

@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { heard, panOf, ENGINES, ENEMY_ENGINES, engineRate, playRate, doppler } from '../src/soundRules.js';
-import { Sound } from '../src/sound.js';
-import { MISSIONS } from '../src/missionRules.js';
+import { heard, panOf, ENGINES, ENEMY_ENGINES, engineRate, playRate, doppler } from '../src/audio/soundRules.js';
+import { Sound } from '../src/audio/sound.js';
+import { MISSIONS } from '../src/missions/missionRules.js';
 
 const asked = [];
 globalThis.fetch = async (url) => { asked.push(url); return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) }; };

@@ -1,8 +1,8 @@
 // Lumière et atmosphère du niveau Ultra. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLOUD_MAX, MIST_MAX, airFor } from '../src/atmosphereRules.js';
-import { WEATHERS } from '../src/weather.js';
+import { CLOUD_MAX, MIST_MAX, airFor } from '../src/render/atmosphereRules.js';
+import { WEATHERS } from '../src/world/weather.js';
 
 test('chaque météo a ses réglages, dans les limites d\'équité', () => {
   assert.ok(MIST_MAX <= 0.1 && CLOUD_MAX <= 0.7);

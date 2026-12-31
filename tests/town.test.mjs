@@ -1,9 +1,9 @@
 // Plan du bourg. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as T from '../src/townPlan.js';
-import { MAPS, TOWN } from '../src/maps.js';
-import { LEVELS } from '../src/difficulty.js';
+import * as T from '../src/town/townPlan.js';
+import { MAPS, TOWN } from '../src/world/maps.js';
+import { LEVELS } from '../src/core/difficulty.js';
 
 test('le bourg est une carte à part, sans front ni terrain au menu', () => {
   assert.ok(TOWN.peaceful && !Object.values(MAPS).includes(TOWN));

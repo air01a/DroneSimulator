@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MISSIONS, fleetFor, fleetSize, fleetText, pickType, usable, relayJam, RELAY, boundProgress, jamming, BUNKER_HP } from '../src/missionRules.js';
-import { WEAPONS } from '../src/weapons.js';
-import { LEVELS } from '../src/difficulty.js';
+import { MISSIONS, fleetFor, fleetSize, fleetText, pickType, usable, relayJam, RELAY, boundProgress, jamming, BUNKER_HP } from '../src/missions/missionRules.js';
+import { WEAPONS } from '../src/combat/weapons.js';
+import { LEVELS } from '../src/core/difficulty.js';
 
 const def = (id) => MISSIONS.find((m) => m.id === id);
 
@@ -12,13 +12,13 @@ test('chaque mission a un identifiant unique, un ordre et une dotation par type'
   assert.equal(new Set(MISSIONS.map((m) => m.id)).size, MISSIONS.length);
   for (const m of MISSIONS) {
     assert.ok(m.name && m.hint && m.brief, m.id);
-    assert.deepEqual(Object.keys(m.fleet), ['fpv', 'mavic', 'bomber', 'wing', 'vtol', 'relay', 'interceptor'], m.id);
+    assert.deepEqual(Object.keys(m.fleet), ['fpv', 'mavic', 'bomber', 'wing', 'vtol', 'relay', 'interceptor', 'gunner'], m.id);
     assert.ok(fleetSize(m.fleet) > 0, m.id);
   }
 });
 
 test('chaque mission a sa méthode de mise en place dans missions.js', () => {
-  const src = readFileSync(new URL('../src/missions.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../src/missions/missions.js', import.meta.url), 'utf8');
   for (const m of MISSIONS) assert.match(src, new RegExp(`^  ${m.id}\\(\\) \\{`, 'm'));
 });
 
@@ -35,7 +35,7 @@ test('dotation : plus en facile, moins en difficile, aucun type prévu ne dispar
 });
 
 test('à tous les niveaux, un drone armé de plus que d\'objectifs, et de quoi percer le poste de commandement sans se réarmer', () => {
-  const objectives = { recon: 1, radar: 1, depot: 3, jammer: 1, blackout: 2, arty: 3, aa: 2, bunker: 1, assault: 3, raid: 3, hunt: 2, swarm: 5 };
+  const objectives = { recon: 1, radar: 1, depot: 3, jammer: 1, blackout: 2, arty: 3, aa: 2, bunker: 1, assault: 3, raid: 3, hunt: 2, swarm: 5, sniper: 1, officer: 1, general: 1 };
   for (const level of Object.keys(LEVELS)) {
     for (const m of MISSIONS) assert.ok(usable(m, fleetFor(m, level)) > objectives[m.id], `${m.id} ${level}`);
     const f = fleetFor(def('bunker'), level);

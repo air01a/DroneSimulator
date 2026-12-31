@@ -1,7 +1,7 @@
 // Bombardement d'ambiance. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Shelling } from '../src/shelling.js';
+import { Shelling } from '../src/combat/shelling.js';
 
 const run = (free, deep, seconds) => {
   const out = [];

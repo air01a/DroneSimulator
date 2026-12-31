@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PRESETS, OPTIONS, MODES, guessPreset, parseSettings, resolve, cycle, pixelRatio, AutoScale } from '../src/graphics.js';
+import { PRESETS, OPTIONS, MODES, guessPreset, parseSettings, resolve, cycle, pixelRatio, AutoScale } from '../src/render/graphics.js';
 
 test('chaque niveau donne une valeur permise à chaque option', () => {
   for (const [k, p] of Object.entries(PRESETS)) {

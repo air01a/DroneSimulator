@@ -1,7 +1,7 @@
 // Règles de la nuit et des capteurs. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { night, setNight, enemySight, spotSight, sensorsFor, nextSensor, pickSensor, cooled } from '../src/night.js';
+import { night, setNight, enemySight, spotSight, sensorsFor, nextSensor, pickSensor, cooled } from '../src/world/night.js';
 
 test('la nuit, les ennemis voient deux fois moins loin', () => {
   setNight(false); assert.equal(enemySight(), 1);
@@ -14,7 +14,7 @@ test('repérage des objectifs : réduit la nuit, sauf avec la thermique', () => 
 });
 
 test('la thermique est réservée au Mavic, au bombardier et au VTOL', () => {
-  for (const k of ['mavic', 'bomber', 'vtol']) assert.deepEqual(sensorsFor(k), ['day', 'ir', 'thermal']);
+  for (const k of ['mavic', 'bomber', 'vtol', 'gunner']) assert.deepEqual(sensorsFor(k), ['day', 'ir', 'thermal']);
   for (const k of ['fpv', 'wing', 'relay']) assert.deepEqual(sensorsFor(k), ['day', 'ir']);
 });
 

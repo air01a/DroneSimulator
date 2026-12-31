@@ -10,6 +10,11 @@ Textures et ciels issus de [Poly Haven](https://polyhaven.com), licence **CC0** 
 | textures/brown_mud_02_* | https://polyhaven.com/a/brown_mud_02 |
 | textures/burned_ground_01_* | https://polyhaven.com/a/burned_ground_01 |
 | textures/gravel_road_* | https://polyhaven.com/a/gravel_road |
+| textures/sand_01_* (région Moyen-Orient) | https://polyhaven.com/a/sand_01 |
+| textures/gravelly_sand_* (région Moyen-Orient) | https://polyhaven.com/a/gravelly_sand |
+| textures/dry_ground_rocks_* (région Moyen-Orient) | https://polyhaven.com/a/dry_ground_rocks |
+| textures/mud_cracked_dry_03_* (région Moyen-Orient) | https://polyhaven.com/a/mud_cracked_dry_03 |
+| textures/sandy_gravel_02_* (région Moyen-Orient) | https://polyhaven.com/a/sandy_gravel_02 |
 | textures/damaged_plaster_* | https://polyhaven.com/a/damaged_plaster |
 | textures/red_brick_03_* | https://polyhaven.com/a/red_brick_03 |
 | textures/asbestos_sheet_* | https://polyhaven.com/a/asbestos_sheet |
@@ -33,8 +38,8 @@ sont générés à partir de ces textures par `python3 tools/make_foliage.py`.
 ## Modèles 3D — Sketchfab, licence CC BY 4.0
 
 Licence Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/) : utilisation libre,
-y compris commerciale, à condition de créditer l'auteur. Fichiers GLB téléchargés avec textures 1K, non modifiés ;
-le jeu les recentre et les met à l'échelle au chargement (`src/models.js`), et n'utilise qu'un seul sac du fichier
+y compris commerciale, à condition de créditer l'auteur. Fichiers GLB téléchargés avec textures 1K, non modifiés sauf les `me_*` ;
+le jeu les recentre et les met à l'échelle au chargement (`src/core/models.js`), et n'utilise qu'un seul sac du fichier
 « Sandbags », répété en instances.
 
 | Fichier | Modèle | Auteur |
@@ -63,6 +68,11 @@ le jeu les recentre et les met à l'échelle au chargement (`src/models.js`), et
 | models/citizens.glb | « Citizen NPC Pack 1 Character Lowpoly Mobile » — https://sketchfab.com/3d-models/citizen-npc-pack-1-character-lowpoly-mobile-711ee48bcf80426bbf98ad01e1b9da1c | 00amza (@00amza) |
 | models/cars.glb | « Zhiguli Soviet Cars » — https://sketchfab.com/3d-models/zhiguli-soviet-cars-7c3f4bee5d37401d853d2206dc7859fc | spacelynxcanfly |
 | models/buildings.glb | « European Buildings Asset Pack 2 » — https://sketchfab.com/3d-models/european-buildings-asset-pack-2-43bcba64950045d586fd571b46b573f5 | EddyNL |
+| models/me_house_large.glb | « Low poly desert builing » — https://sketchfab.com/3d-models/low-poly-desert-builing-b3179b5b68264806b85441eec1dd8da4 | spicybamer |
+| models/me_house_brick.glb | « Arab house model » — https://sketchfab.com/3d-models/arab-house-model-83ba2c68075d4d0f862b0069edadb83b | 123a9el |
+| models/me_house_small.glb | « Arab house model 2 » — https://sketchfab.com/3d-models/arab-house-model-2-da4172d66b144acbadd9b9e86c39469d | 123a9el |
+| models/me_house_arch.glb | « Arabic house 4 » — https://sketchfab.com/3d-models/arabic-house-4-e4069e94d7b64f8da969b2c1adb3e7b3 | Anatoli Sechenikov Vasiliev (@sechela) |
+| models/me_houses_pack.glb | « Desert Houses » — https://sketchfab.com/3d-models/desert-houses-86153c62aa684ab1a5e0caeaa0450ca2 | Gunnar Correa (@gunnarcorrea) |
 
 Adaptations faites au chargement (fichiers inchangés) : véhicules fusionnés par matériau, réorientés et mis à
 l'échelle réelle, BTR-80 teinté vert olive, croix tactiques blanches du T-72B3 effacées de sa texture, épave de
@@ -77,6 +87,10 @@ Radar P-18 : tête d'antenne animée (rotation), filet de camouflage ajouté. D-
 le bouclier effacé de la texture, filet et caisses d'obus ajoutés. Les deux deviennent calcinés une fois détruits.
 Habitants (sans squelette dans le fichier) : squelette et animations du soldat adaptés à chaque modèle, buste et bras refaits, doublons teintés.
 Habitants et voitures ne sont chargés que sur la carte du bourg.
+
+**Fichiers modifiés** : les cinq maisons `me_*` (région Moyen-Orient) ont leurs textures recompressées en JPEG (1024 px au plus) ; `me_house_brick` a ses matériaux
+« specular-glossiness », que Three.js ne lit plus, convertis en matériaux standard ; `me_houses_pack` n'a plus sa roue ni son cube, et ses trois maisons servent séparément.
+Dans cette région, les ruines du jeu sont teintées en ocre, et les habitants portent des robes et des coiffes construites par le code (`src/town/garments.js`).
 
 `tools/preview.html?m=<nom>&v=persp|top|side|front` affiche un modèle et sa boîte englobante (outil de mise au point).
 

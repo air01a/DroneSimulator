@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MAPS, map, mapKey } from '../src/maps.js';
+import { MAPS, map, mapKey } from '../src/world/maps.js';
 
 test('quatre terrains, la Vallée par défaut', () => {
   assert.deepEqual(Object.keys(MAPS), ['valley', 'forest', 'steppe', 'city']);

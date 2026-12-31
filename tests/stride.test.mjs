@@ -1,7 +1,7 @@
 // Foulée des habitants. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ANKLE, BALL, HEEL, footAt, gaitAt, strideAt } from '../src/stride.js';
+import { ANKLE, BALL, HEEL, footAt, gaitAt, strideAt } from '../src/town/stride.js';
 
 const SPEEDS = [0.8, 1.1, 1.35, 1.5, 2.4, 3.7, 5];
 const ground = (f) => { // point le plus bas de la semelle

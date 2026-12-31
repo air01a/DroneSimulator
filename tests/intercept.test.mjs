@@ -1,7 +1,7 @@
 // Aide à l'interception. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leadTime, meetingPoint, steer, fuze, assistFor } from '../src/intercept.js';
+import { leadTime, meetingPoint, steer, fuze, assistFor } from '../src/drones/intercept.js';
 
 const v = (x, y, z) => ({ x, y, z });
 

@@ -1,7 +1,7 @@
 // Commandes configurables. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ACTIONS, AXES, defaults, setKey, clearKey, setButton, setAxis, cycleTuning, parseControls, keyName, buttonName, reserved } from '../src/controls.js';
+import { ACTIONS, AXES, defaults, setKey, clearKey, setButton, setAxis, cycleTuning, parseControls, keyName, buttonName, reserved } from '../src/core/controls.js';
 
 test('par défaut : aucune touche ni bouton en double, aucune touche réservée', () => {
   const b = defaults(), keys = Object.values(b.keys).flat(), pads = Object.values(b.pad).filter((v) => v !== null);
@@ -37,8 +37,8 @@ test('le menu garde toujours une touche', () => {
 });
 
 test('touches refusées : navigateur, système, choix du drone', () => {
-  for (const c of ['Escape', 'F5', 'ControlLeft', 'MetaLeft', 'AltRight', 'Digit3', 'Numpad7']) assert.ok(setKey(defaults(), 'view', 0, c).error, c);
-  for (const c of ['Digit8', 'F2', 'Mouse2', 'NumpadAdd']) assert.ok(setKey(defaults(), 'view', 0, c).bindings, c);
+  for (const c of ['Escape', 'F5', 'ControlLeft', 'MetaLeft', 'AltRight', 'Digit3', 'Numpad8']) assert.ok(setKey(defaults(), 'view', 0, c).error, c);
+  for (const c of ['Digit9', 'F2', 'Mouse2', 'NumpadAdd']) assert.ok(setKey(defaults(), 'view', 0, c).bindings, c);
 });
 
 test('manette : bouton repris, bouton retiré, manches échangés (mode 1)', () => {

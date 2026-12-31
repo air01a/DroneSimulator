@@ -1,7 +1,7 @@
 // Cibles reconnues par le drone de reconnaissance. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { group, layout } from '../src/contacts.js';
+import { group, layout } from '../src/missions/contacts.js';
 
 test('regroupement par type et par proximité', () => {
   const g = group([{ kind: 'soldier', x: 0, z: 0 }, { kind: 'soldier', x: 10, z: 0 }, { kind: 'tank', x: 5, z: 0 }, { kind: 'soldier', x: 200, z: 0 }]);

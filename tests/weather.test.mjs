@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { WEATHERS, RANDOM, weather, setWeather, draw, gustAt, windSpeed } from '../src/weather.js';
-import { setNight, enemySight, spotSight } from '../src/night.js';
+import { WEATHERS, RANDOM, weather, setWeather, draw, gustAt, windSpeed } from '../src/world/weather.js';
+import { setNight, enemySight, spotSight } from '../src/world/night.js';
 
 test('couvert par défaut, sans effet sur les règles d\'origine', () => {
   setNight(false);

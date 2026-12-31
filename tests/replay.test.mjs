@@ -1,7 +1,7 @@
 // Déroulement du replay. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AFTER, BEFORE, around, speedAt } from '../src/replayTime.js';
+import { AFTER, BEFORE, around, speedAt } from '../src/ui/replayTime.js';
 
 test('ralenti autour de l\'impact, durée totale raisonnable, jamais arrêté', () => {
   assert.equal(speedAt(-2), 1);

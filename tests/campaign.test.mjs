@@ -1,9 +1,9 @@
 // Règles de la campagne. Lancer : node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ORDER, LENGTH, COSTS, MAX, WIN, PAR, THREATS, newCampaign, offers, launchFleet, reward, buy, win, bonus, upgrade, threatOn, skyFor } from '../src/campaign.js';
-import { MISSIONS, fleetFor, usable } from '../src/missionRules.js';
-import { difficulty, setDifficulty, setTension, LEVELS } from '../src/difficulty.js';
+import { ORDER, LENGTH, COSTS, MAX, WIN, PAR, THREATS, newCampaign, offers, launchFleet, reward, buy, win, bonus, upgrade, threatOn, skyFor } from '../src/missions/campaign.js';
+import { MISSIONS, fleetFor, usable } from '../src/missions/missionRules.js';
+import { difficulty, setDifficulty, setTension, LEVELS } from '../src/core/difficulty.js';
 
 const OK = { time: 60, lost: 0 };
 
